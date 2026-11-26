@@ -27,7 +27,6 @@ jobs:
         # packaging/arch/PKGBUILD is the one list of what the app needs, so CI reads it rather than keeping a copy.
         # kwin is runtime-only (ScreenShot2, scripting) and the tests never reach it, so it is skipped: it would pull in most of Plasma.
         run: |
-          startdir="$PWD/packaging/arch"
           source packaging/arch/PKGBUILD
           deps=()
           for dep in "${depends[@]}" "${makedepends[@]}"; do
@@ -50,4 +49,11 @@ jobs:
         run: su tester -c bin/build
 
       - name: Test
-        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'
+        # Most checks fail with a bare exit code and Qt's own messages, which ctest does not show; on failure, run the suite again directly to print both.
+        run: |
+          su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test' && exit 0
+          rc=0
+          su tester -c 'LANG=en_US.UTF-8 QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 dbus-run-session -- build/omasnap_tests --output-dir build/smoke-rerun' > rerun.log 2>&1 || rc=$?
+          tail -n 60 rerun.log
+          echo "omasnap_tests exit code: $rc"
+          exit 1

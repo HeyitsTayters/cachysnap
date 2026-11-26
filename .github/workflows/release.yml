@@ -32,7 +32,6 @@ jobs:
       - name: Install the package's dependencies
         # Read from the in-repo PKGBUILD; kwin is runtime-only and not needed to build.
         run: |
-          startdir="$PWD/packaging/arch"
           source packaging/arch/PKGBUILD
           deps=()
           for dep in "${depends[@]}" "${makedepends[@]}"; do
