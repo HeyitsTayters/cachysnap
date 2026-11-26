@@ -18,6 +18,7 @@
 #include <QPointer>
 #include <QRectF>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -70,6 +71,69 @@ Values readValues(const QString &path) {
     values.insert(key,
                   match.captured(2) + match.captured(3) + match.captured(4));
   }
+  return values;
+}
+
+// KDE's color scheme lives in kdeglobals as `[Colors:<set>]` groups of
+// `Key=r,g,b[,a]`. Translate the few roles the chrome needs into the same
+// keys an Omarchy theme uses, so one derivation serves both. Empty when the
+// file is missing or names no window colors (Breeze defaults unwritten).
+Values readKdeColors(const QString &path) {
+  QFile file(path);
+  constexpr qint64 limit = 1024 * 1024LL;
+  if (!file.open(QIODevice::ReadOnly) || file.size() > limit)
+    return {};
+  QHash<QString, QString> raw;
+  QString group;
+  for (const QString &line :
+       QString::fromUtf8(file.read(limit)).split(QLatin1Char('\n'))) {
+    const QString trimmed = line.trimmed();
+    if (trimmed.startsWith(QLatin1Char('['))) {
+      group = trimmed;
+      continue;
+    }
+    const qsizetype equals = trimmed.indexOf(QLatin1Char('='));
+    if (equals > 0)
+      raw.insert(group + trimmed.left(equals).trimmed(),
+                 trimmed.mid(equals + 1).trimmed());
+  }
+  const auto hex = [&raw](const QString &key) -> QString {
+    const QStringList parts = raw.value(key).split(QLatin1Char(','));
+    if (parts.size() < 3)
+      return {};
+    QColor color;
+    bool ok = true;
+    const auto channel = [&](int index) {
+      bool parsed = false;
+      const int value = parts.at(index).trimmed().toInt(&parsed);
+      ok = ok && parsed && value >= 0 && value <= 255;
+      return value;
+    };
+    color.setRgb(channel(0), channel(1), channel(2));
+    return ok ? color.name() : QString();
+  };
+  const std::pair<const char *, const char *> roles[] = {
+      {"background", "[Colors:Window]BackgroundNormal"},
+      {"foreground", "[Colors:Window]ForegroundNormal"},
+      {"light_foreground", "[Colors:Window]ForegroundInactive"},
+      {"orange", "[Colors:Window]ForegroundNeutral"},
+      {"accent", "[Colors:Selection]BackgroundNormal"},
+      {"tooltip.background", "[Colors:Tooltip]BackgroundNormal"},
+      {"tooltip.text", "[Colors:Tooltip]ForegroundNormal"},
+  };
+  Values values;
+  for (const auto &[role, key] : roles) {
+    const QString value = hex(QString::fromLatin1(key));
+    if (!value.isEmpty())
+      values.insert(QString::fromLatin1(role), value);
+  }
+  // A user-picked accent (Settings → Colors) overrides the scheme's.
+  const QString accent = hex(QStringLiteral("[General]AccentColor"));
+  if (!accent.isEmpty())
+    values.insert(QStringLiteral("accent"), accent);
+  if (!values.contains(QStringLiteral("background")) ||
+      !values.contains(QStringLiteral("foreground")))
+    return {};
   return values;
 }
 
@@ -257,14 +321,18 @@ QString ChromeTheme::fileDialogStyleSheet() const {
 }
 
 QString chromeThemeDirectory() {
-  return QDir::home().filePath(
-      QStringLiteral(".local/state/omarchy/current/theme"));
+  // Cachysnap follows the KDE color scheme in ~/.config/kdeglobals.
+  return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
 }
 
 ChromeTheme loadChromeTheme(const QString &directory) {
   const QDir root(directory);
-  Values values = readValues(root.filePath(QStringLiteral("colors.toml")));
-  values.insert(readValues(root.filePath(QStringLiteral("shell.toml"))));
+  // A KDE scheme wins; an Omarchy theme directory still works as upstream's.
+  Values values = readKdeColors(root.filePath(QStringLiteral("kdeglobals")));
+  if (values.isEmpty()) {
+    values = readValues(root.filePath(QStringLiteral("colors.toml")));
+    values.insert(readValues(root.filePath(QStringLiteral("shell.toml"))));
+  }
   ChromeTheme theme;
   const QColor background =
       color(values, QStringLiteral("popups.background"),
@@ -403,7 +471,8 @@ void ChromeThemeWatcher::reload() {
     Snapshot result{loadChromeTheme(directory), {}};
     const QDir root(directory);
     for (const auto &path :
-         {directory, root.filePath(QStringLiteral("colors.toml")),
+         {directory, root.filePath(QStringLiteral("kdeglobals")),
+          root.filePath(QStringLiteral("colors.toml")),
           root.filePath(QStringLiteral("shell.toml"))}) {
       if (QFileInfo::exists(path))
         result.paths.push_back(path);

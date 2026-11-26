@@ -112,7 +112,6 @@ bool runPinRevealSmoke(QString &error) {
              "#!/bin/sh\n/bin/cat > \"${0%/*}/clipboard\"\n", true) ||
       !write(QStringLiteral("wl-paste"),
              "#!/bin/sh\n/bin/cat \"${0%/*}/clipboard\"\n", true) ||
-      !write(QStringLiteral("hyprctl"), "#!/bin/sh\nexit 1\n", true) ||
       !write(QStringLiteral("default-app"), "org.example.ChosenBrowser.desktop\n") ||
       !write(QStringLiteral("bus-ok"), "")) {
     error = QStringLiteral("Could not isolate the reveal commands");
@@ -328,7 +327,7 @@ bool runPinInteractionSmoke(QString &error) {
   }
   // Clipboard and compositor calls must not touch the developer's session.
   // An editor child exits in the smoke entry point before creating any UI.
-  for (const QString &name : {QStringLiteral("hyprctl"), QStringLiteral("wl-copy"),
+  for (const QString &name : {QStringLiteral("kwin"), QStringLiteral("wl-copy"),
                               QStringLiteral("wl-paste")}) {
     QFile command(runtime.filePath(name));
     if (!command.open(QIODevice::WriteOnly) ||
@@ -342,13 +341,15 @@ bool runPinInteractionSmoke(QString &error) {
   const QByteArray previousPath = qgetenv("PATH");
   const QByteArray previousRuntime = qgetenv("XDG_RUNTIME_DIR");
   const QByteArray previousChild = qgetenv(kPinSmokeEditorChild);
+  const QByteArray previousKWin = qgetenv("OMASNAP_TEST_KWIN");
   const auto restore = qScopeGuard([&] {
     pinPool().waitForDone();
     QThreadPool::globalInstance()->waitForDone();
     for (const auto &variable : {
              qMakePair("PATH", previousPath),
              qMakePair("XDG_RUNTIME_DIR", previousRuntime),
-             qMakePair(kPinSmokeEditorChild, previousChild)}) {
+             qMakePair(kPinSmokeEditorChild, previousChild),
+             qMakePair("OMASNAP_TEST_KWIN", previousKWin)}) {
       if (variable.second.isNull())
         qunsetenv(variable.first);
       else
@@ -357,6 +358,7 @@ bool runPinInteractionSmoke(QString &error) {
   });
   qputenv("PATH", runtime.path().toUtf8());
   qputenv("XDG_RUNTIME_DIR", runtime.path().toUtf8());
+  qputenv("OMASNAP_TEST_KWIN", runtime.filePath(QStringLiteral("kwin")).toUtf8());
   const QString editorArgumentsPath = runtime.filePath(QStringLiteral("editor-arguments"));
   qputenv(kPinSmokeEditorChild, editorArgumentsPath.toUtf8());
 
@@ -445,16 +447,16 @@ bool runPinInteractionSmoke(QString &error) {
 
   // Feed the real drag watcher compositor snapshots without moving any window
   // in the developer's session. Dispatches still fail inside this fixture.
-  QFile hyprctl(runtime.filePath(QStringLiteral("hyprctl")));
-  if (!hyprctl.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
-      hyprctl.write("#!/bin/sh\ncase \"$*\" in\n"
-                    "  '-j clients') /bin/cat \"${0%/*}/clients.json\";;\n"
-                    "  '-j monitors') /bin/cat \"${0%/*}/monitors.json\";;\n"
-                    "  *) exit 1;;\nesac\n") < 0) {
+  QFile kwin(runtime.filePath(QStringLiteral("kwin")));
+  if (!kwin.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+      kwin.write("#!/bin/sh\ncase \"$1\" in\n"
+                 "  clients) /bin/cat \"${0%/*}/clients.json\";;\n"
+                 "  monitors) /bin/cat \"${0%/*}/monitors.json\";;\n"
+                 "  *) exit 1;;\nesac\n") < 0) {
     error = QStringLiteral("Could not prepare the drag compositor fixture");
     return false;
   }
-  hyprctl.close();
+  kwin.close();
   QFile monitors(runtime.filePath(QStringLiteral("monitors.json")));
   if (!monitors.open(QIODevice::WriteOnly) ||
       monitors.write("[{\"x\":0,\"y\":0,\"width\":1200,\"height\":900,"
@@ -476,7 +478,7 @@ bool runPinInteractionSmoke(QString &error) {
     QJsonArray clients;
     for (const CompositorPin &pin : pinsAt(rect))
       clients.push_back(QJsonObject{
-          {QStringLiteral("class"), QStringLiteral("omasnap")},
+          {QStringLiteral("class"), QStringLiteral("cachysnap")},
           {QStringLiteral("title"), pin.title},
           {QStringLiteral("address"), pin.address},
           {QStringLiteral("at"), QJsonArray{pin.rect.x(), pin.rect.y()}},

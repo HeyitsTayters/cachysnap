@@ -64,32 +64,6 @@ bool loadEditorWindowMode(const QString &filePath) {
              .toLower() == QStringLiteral("window");
 }
 
-QString editorFloatRuleScript(bool floating) {
-  // Registered before the editor window maps: floated after the fact, the
-  // window tiles for a frame and visibly pops out. The named rule
-  // coalesces across editors, and a tiled config re-registers it disabled
-  // so a floating session's rule cannot leak into tiled use. The title
-  // pattern skips the pins, which share the class but are titled omasnap-pin.
-  return floating ? QStringLiteral(
-                        "hl.window_rule({ name = \"omasnap-editor-float\", "
-                        "match = { class = \"^omasnap$\", "
-                        "title = \"^Screenshot( .+)?$\" }, "
-                        "float = true, center = true })")
-                  : QStringLiteral(
-                        "hl.window_rule({ name = \"omasnap-editor-float\", "
-                        "match = { class = \"^omasnap$\", "
-                        "title = \"^Screenshot( .+)?$\" }, "
-                        "enabled = false })");
-}
-
-bool loadEditorWindowFloating(const QString &filePath) {
-  QSettings settings(filePath, QSettings::IniFormat);
-  return settings.value(QStringLiteral("editor/window"))
-             .toString()
-             .trimmed()
-             .toLower() != QStringLiteral("tiled");
-}
-
 bool loadEditorWindowBackdropOpaque(const QString &filePath) {
   QSettings settings(filePath, QSettings::IniFormat);
   return settings.value(QStringLiteral("editor/backdrop"))

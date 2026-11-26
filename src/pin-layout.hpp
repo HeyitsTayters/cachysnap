@@ -75,15 +75,19 @@ pinInsertionPlan(QVector<QPair<QString, QRect>> column,
 [[nodiscard]] bool pinInColumn(const QRect &rect, const QSize &screenSize,
                                int margin, int gap);
 
-/// Dispatch expressions for a Lua-configured Hyprland, which evaluates the
-/// dispatch argument as Lua; the classic dispatcher grammar parses as an
-/// expression there and fails while reporting success.
+/// KWin script bodies (run through runKWinScript) acting on the pin whose
+/// internalId is `address`; each replies "ok" only when it found the window.
+/// Float keeps the pin out of the task bar and switcher and hands back focus
+/// it took on mapping; Pin keeps it above and on every desktop; Frame drops
+/// the server-side decoration.
 [[nodiscard]] QString pinFloatDispatch(const QString &address);
 [[nodiscard]] QString pinPinDispatch(const QString &address);
+[[nodiscard]] QString pinFrameDispatch(const QString &address);
 [[nodiscard]] QString pinMoveDispatch(const QString &address, int x, int y);
 [[nodiscard]] QString pinRaiseDispatch(const QString &address);
 [[nodiscard]] QString pinFocusDispatch(const QString &address);
-/// Global logical geometry, including scale and quarter-turn transforms.
+/// Global logical geometry, including scale and quarter-turn transforms, from
+/// a monitor object shaped {x, y, width, height, scale, transform, reserved}.
 [[nodiscard]] QRect pinMonitorGeometry(const QJsonObject &monitor);
 /// Global logical geometry excluding reserved space for bars on any edge.
 [[nodiscard]] QRect pinMonitorWorkArea(const QJsonObject &monitor);

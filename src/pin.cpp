@@ -5,6 +5,7 @@
 #include <QSaveFile>
 #include <QDateTime>
 #include "pin.hpp"
+#include "kwin-script.hpp"
 #include "chrome-theme.hpp"
 #include "card-stack.hpp"
 #include "capture.hpp"
@@ -175,37 +176,13 @@ bool revealFileInFolder(const QString &path, QString &error) {
   return false;
 }
 
-bool hyprDispatch(const QString &expression) {
-  bool ok = false;
-  const QString output = runForOutput(QStringLiteral("hyprctl"),
-                                      {QStringLiteral("dispatch"), expression}, &ok);
-  return ok && output.trimmed() == QStringLiteral("ok");
+bool compositorDispatch(const QString &body) {
+  return runKWinScript(QStringLiteral("dispatch"), body) == QByteArray("ok");
 }
 
 bool preservePinFrame(const QString &address) {
-  // A theme reload discards runtime window rules. Per-window properties
-  // survive it, so the compositor cannot add a second frame around our card.
-  QStringList commands;
-  for (const auto &property : {
-           qMakePair(QStringLiteral("border_size"), QStringLiteral("0")),
-           qMakePair(QStringLiteral("rounding"), QStringLiteral("0")),
-           qMakePair(QStringLiteral("no_shadow"), QStringLiteral("true")),
-           qMakePair(QStringLiteral("no_blur"), QStringLiteral("true")),
-           qMakePair(QStringLiteral("no_follow_mouse"), QStringLiteral("false"))}) {
-    commands.push_back(
-        QStringLiteral("dispatch hl.dsp.window.set_prop({ prop = \"%1\", "
-                       "value = \"%2\", window = \"address:%3\" })")
-            .arg(property.first, property.second, address));
-  }
-  bool ok = false;
-  const QString output = runForOutput(
-      QStringLiteral("hyprctl"),
-      {QStringLiteral("--batch"), commands.join(QStringLiteral("; "))}, &ok);
-  const QStringList replies = output.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-  return ok && replies.size() == commands.size() &&
-         std::all_of(replies.cbegin(), replies.cend(), [](const QString &reply) {
-           return reply.trimmed() == QStringLiteral("ok");
-         });
+  // The card paints its own frame; KWin must not add a decoration around it.
+  return compositorDispatch(pinFrameDispatch(address));
 }
 
 struct CompositorMonitor {
@@ -214,9 +191,23 @@ struct CompositorMonitor {
 };
 
 QJsonArray compositorMonitors() {
+  // Logical geometry with scale 1 and the work area as reserved edges, the
+  // shape pinMonitorGeometry/pinMonitorWorkArea read.
   return QJsonDocument::fromJson(
-      runForOutput(QStringLiteral("hyprctl"),
-                   {QStringLiteral("-j"), QStringLiteral("monitors")}).toUtf8()).array();
+      runKWinScript(QStringLiteral("monitors"), QStringLiteral(R"JS(
+    const out = [];
+    const active = workspace.activeScreen;
+    for (const s of workspace.screens) {
+      const g = s.geometry;
+      const a = workspace.clientArea(KWin.MaximizeArea, s, workspace.currentDesktop);
+      out.push({name: s.name, x: g.x, y: g.y, width: g.width, height: g.height,
+                scale: 1, transform: 0,
+                reserved: [a.x - g.x, a.y - g.y, g.x + g.width - a.x - a.width,
+                           g.y + g.height - a.y - a.height],
+                focused: !!active && s.name === active.name});
+    }
+    reply(JSON.stringify(out));
+)JS")).value_or(QByteArray())).array();
 }
 
 CompositorMonitor compositorMonitor(const QJsonArray &monitors,
@@ -246,12 +237,24 @@ struct CompositorPin {
 QVector<CompositorPin> compositorPinRects() {
   QVector<CompositorPin> pins;
   const QJsonArray clients = QJsonDocument::fromJson(
-      runForOutput(QStringLiteral("hyprctl"),
-                   {QStringLiteral("-j"), QStringLiteral("clients")}).toUtf8()).array();
+      runKWinScript(QStringLiteral("clients"), QStringLiteral(R"JS(
+    const out = [];
+    for (const w of workspace.stackingOrder) {
+      if (!w || w.deleted || String(w.resourceClass) !== "cachysnap") continue;
+      const g = w.frameGeometry;
+      out.push({class: "cachysnap", title: String(w.caption),
+                address: String(w.internalId),
+                at: [Math.round(g.x), Math.round(g.y)],
+                size: [Math.round(g.width), Math.round(g.height)],
+                // "floating" marks the pin setup (pinFloatDispatch) as applied.
+                floating: w.skipSwitcher, pinned: w.keepAbove && w.onAllDesktops});
+    }
+    reply(JSON.stringify(out));
+)JS")).value_or(QByteArray())).array();
   for (const QJsonValue &value : clients) {
     const QJsonObject client = value.toObject();
     const QString title = client.value(QStringLiteral("title")).toString();
-    if (client.value(QStringLiteral("class")).toString() != QStringLiteral("omasnap") ||
+    if (client.value(QStringLiteral("class")).toString() != QStringLiteral("cachysnap") ||
         !title.startsWith(kPinTitlePrefix + QLatin1Char(' ')) ||
         client.value(QStringLiteral("address")).toString().isEmpty())
       continue;
@@ -384,7 +387,7 @@ public:
                                       {QStringLiteral("time"), QDateTime::currentMSecsSinceEpoch()}});
     if (!save())
       return false;
-    if (hyprDispatch(pinMoveDispatch(pin->address, rect.x(), rect.y()))) {
+    if (compositorDispatch(pinMoveDispatch(pin->address, rect.x(), rect.y()))) {
       pin->rect = rect;
       return true;
     }
@@ -464,7 +467,7 @@ public:
         const auto pin = std::find_if(pins.cbegin(), pins.cend(), [&](const CompositorPin &p) {
           return p.title == card->first;
         });
-        if (pin != pins.cend() && !hyprDispatch(pinRaiseDispatch(pin->address)))
+        if (pin != pins.cend() && !compositorDispatch(pinRaiseDispatch(pin->address)))
           return false;
       }
     }
@@ -482,7 +485,7 @@ public:
         next = &pin;
     }
     if (next)
-      hyprDispatch(pinFocusDispatch(next->address));
+      compositorDispatch(pinFocusDispatch(next->address));
   }
   QVector<CompositorPin> pins;
 private:
@@ -554,8 +557,9 @@ StackSnapshot watchPinStack(const QString &title, const QRect &screen,
   }
 
   const QJsonObject cursor = QJsonDocument::fromJson(
-      runForOutput(QStringLiteral("hyprctl"),
-                   {QStringLiteral("-j"), QStringLiteral("cursorpos")}).toUtf8()).object();
+      runKWinScript(QStringLiteral("cursorpos"), QStringLiteral(
+          "reply(JSON.stringify({x: workspace.cursorPos.x, y: workspace.cursorPos.y}));"))
+          .value_or(QByteArray())).object();
   if (!cursor.contains(QStringLiteral("x")) || !cursor.contains(QStringLiteral("y")))
     return {screen, placement.pins, true};
   QVector<QRect> cards;
@@ -1790,9 +1794,9 @@ int runPinnedCapture(const QString &path, PinLifetime lifetime) {
                               [&](const CompositorPin &pin) { return pin.title == title; });
       if (own == placement.pins.end())
         return {};
-      if (!own->floating && !hyprDispatch(pinFloatDispatch(own->address)))
+      if (!own->floating && !compositorDispatch(pinFloatDispatch(own->address)))
         return {};
-      if (!own->pinned && !hyprDispatch(pinPinDispatch(own->address)))
+      if (!own->pinned && !compositorDispatch(pinPinDispatch(own->address)))
         return {};
       if (!preservePinFrame(own->address))
         return {};
@@ -1829,42 +1833,13 @@ int runPinnedCapture(const QString &path, PinLifetime lifetime) {
     window.setFixedSize(pinFrameSize(result.geometry.size()));
     settle->start();
   });
-  // Register before mapping: a post-capture preview must not take keyboard
-  // focus from the app the user is returning to. Hovering subsequently
-  // follows normal mouse focus so pin shortcuts target the hovered capture.
-  const auto applyRules = [] {
-    bool ok = false;
-    const QString output = runForOutput(
-        QStringLiteral("hyprctl"),
-        {QStringLiteral("eval"),
-         QStringLiteral("hl.window_rule({ name = \"omasnap-pins\", "
-                        "match = { class = \"^omasnap$\", title = \"^omasnap-pin [0-9]+$\" }, "
-                        "float = true, pin = true, no_initial_focus = true, "
-                        "no_follow_mouse = false, border_size = 0, rounding = 0, "
-                        "no_shadow = true, no_blur = true })")}, &ok);
-    return ok && !output.contains(QStringLiteral("error"), Qt::CaseInsensitive);
-  };
-  auto *rules = new QFutureWatcher<bool>(&window);
-  QObject::connect(rules, &QFutureWatcher<bool>::finished, &window,
-                   [&window, rules, monitor, applyRules, attempts = 0]() mutable {
-    if (!rules->result()) {
-      if (++attempts < 3) {
-        QTimer::singleShot(50, &window, [rules, applyRules] {
-          rules->setFuture(QtConcurrent::run(&pinPool(), applyRules));
-        });
-      } else {
-        qWarning("cachysnap: could not configure floating pin window");
-        QApplication::exit(1);
-      }
-      return;
-    }
-    rules->deleteLater();
-    window.show();
-    monitor->setFuture(QtConcurrent::run(&pinPool(), [] {
-      return compositorMonitor(compositorMonitors());
-    }));
-  });
-  rules->setFuture(QtConcurrent::run(&pinPool(), applyRules));
+  // KWin needs no rules before mapping: the placement step above keeps the
+  // pin above, on every desktop and out of the switcher, and hands back any
+  // keyboard focus it took (pinFloatDispatch).
+  window.show();
+  monitor->setFuture(QtConcurrent::run(&pinPool(), [] {
+    return compositorMonitor(compositorMonitors());
+  }));
   const int code = QApplication::exec();
   pinPool().waitForDone();
   return code;

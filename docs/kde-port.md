@@ -27,7 +27,7 @@ Hyprland, and KWin does **not** expose `ext_image_copy_capture_manager_v1`
 | Frame capture | `ext-image-copy-capture`, `src/surface-capture.cpp` | D-Bus `org.kde.KWin.ScreenShot2` at `/org/kde/KWin/ScreenShot2`: `CaptureScreen(name, opts, pipe)`, `CaptureActiveScreen`, `CaptureArea`, `CaptureWindow`, `CaptureWorkspace`. Image is written raw to the pipe fd; the returned map has width/height/stride/format/scale. Use `native-resolution: true` for scaled outputs. |
 | Focused monitor | `hyprctl -j monitors`, `src/capture.cpp` (~L466, L1371) | `org.kde.KWin /KWin org.kde.KWin.activeOutputName()` (returns e.g. `DP-3`) + `QScreen` for geometry/scale |
 | Window rects (smart/window mode) | `hyprctl -j clients`, `src/capture.cpp` (~L1407) | KWin script loaded via `org.kde.KWin /Scripting loadScript(path, name)` that walks `workspace.windowList()` (skip minimized/other-desktop/special windows, keep stacking order) and returns geometry via `callDBus` to a service omasnap exposes; unload afterwards |
-| Pins / preview placement | `hyprctl dispatch`/`eval` rules, `src/pin.cpp`, `src/pin-layout.*`, `src/main.cpp` (~L515–549) | Layer-shell surfaces (overlay/top layer, anchored bottom-right) — no compositor rules needed |
+| Pins / preview placement | `hyprctl dispatch`/`eval` rules, `src/pin.cpp`, `src/pin-layout.*`, `src/main.cpp` (~L515–549) | Normal windows driven by one-shot KWin scripts (`src/kwin-script.cpp`); see Status for why not layer-shell |
 | Save-as dialog | `hyprctl` float rule, `src/editor-save-as.cpp` | Delete; KWin doesn't tile |
 | Natural scroll (scroll capture) | `hyprctl getoption`, `src/scroll-inject.cpp` | KWin input config (`kcminputrc`) / D-Bus `org.kde.KWin /org/kde/KWin/InputDevice`. Note: `wlr-virtual-pointer` is unsupported on KWin; only the uinput backend can work. Lowest priority. |
 | Theme | Omarchy theme files, `src/chrome-theme.cpp` | KDE color scheme from `~/.config/kdeglobals` (fall back to defaults) |
@@ -82,7 +82,7 @@ Done (steps 1–3):
   reply's `stride * height` bytes instead.
 - Focused monitor: `activeOutputName()` + the matching `QScreen` (main thread
   only); the scale is then measured from the captured image.
-- Windows: `src/kwin-windows.cpp` loads a one-shot KWin script that posts
+- Windows: `src/kwin-script.cpp` loads a one-shot KWin script that posts
   `workspace.stackingOrder` back over a private D-Bus connection.
 - Test seams: `OMASNAP_TEST_OUTPUT` (active output; may be set empty, the
   offscreen screen has no name), `OMASNAP_TEST_WINDOWS` (window JSON),
@@ -96,5 +96,34 @@ because Qt 6.12 reports fontconfig's `monospace` (Noto Sans Mono) as not
 fixed-pitch, and the save test's "≤1.5× Qt's PNG size" bound is exceeded
 (59.6 KB vs 38.6 KB). With those two bypassed locally, the whole suite passes.
 
-Next: step 4 — pins/preview still call `hyprctl` (placement fails) and
-notifications still call `omarchy-notification-send`.
+Step 4 (done, 2026-11-25):
+- Pins stay ordinary windows; every `hyprctl` query/dispatch became a
+  one-shot KWin script through `runKWinScript(kind, body)`: pin listing,
+  move (`frameGeometry`), raise, focus, keep-above + all desktops,
+  no decoration, monitor work areas (`clientArea(MaximizeArea)`), cursor
+  position. The JSON keeps hyprctl's shape, so `pin.cpp`'s stack logic and
+  `pinMonitorGeometry/WorkArea` are untouched. **Not layer-shell**, contrary
+  to the original plan: a pin process can only position its own layer
+  surface, and layer surfaces can't be listed or raised across processes,
+  which the cross-process stack (fan, reorder, compaction) depends on.
+  Pins hand back focus they took on mapping (`pinFloatDispatch`), replacing
+  Hyprland's `no_initial_focus` rule.
+- Windowed editor and Save As: Hyprland float/center rules removed (KWin
+  doesn't tile); the `[editor] window = tiled|floating` key is gone.
+- Notifications: `notify-send` in a detached `sh` that waits for the click
+  (Open → `xdg-open`, Edit/click → `cachysnap [--recent id] <image>`). The
+  `omarchy-i18n` wording lookup is gone.
+- Theme: `~/.config/kdeglobals` (`[Colors:Window]`, `[Colors:Selection]`,
+  `[Colors:Tooltip]`, `[General] AccentColor`) mapped onto the Omarchy keys;
+  an Omarchy theme dir still loads when no KDE scheme is present.
+- Test seam: `OMASNAP_TEST_KWIN` = a program answering scripts (kind as
+  argv[1], body on stdin, reply on stdout). The smoke suite installs a
+  failing one globally so no check touches the live session.
+- Verified live: pin lands bottom-right of the focused work area, kept
+  above/all desktops/borderless, focus stays on the previous window; a
+  second pin fronts the deck with the 12 px lip.
+
+Still Hyprland-shaped / untested: the full region→preview→pin hover fan and
+drag on real hardware, multi-monitor pins, pin keyboard focus on hover
+(KWin is click-to-focus by default). Next: step 5 (scroll capture,
+uinput only) and step 6 (PKGBUILD, KDE global shortcut).

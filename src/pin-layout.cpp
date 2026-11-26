@@ -264,36 +264,58 @@ bool pinInColumn(const QRect &rect, const QSize &screenSize, int margin, int gap
 }
 
 namespace {
-// Address selectors identify the exact client already filtered by app class.
-QString windowSelector(const QString &address) {
-  return QStringLiteral("window = \"address:%1\"").arg(address);
+// KWin script bodies (see kwin-script.hpp): `byId` finds the exact pin by the
+// internalId its client listing reported, and "ok" confirms the change.
+QString onWindow(const QString &address, const QString &statements) {
+  QString id = address;
+  id.remove(QLatin1Char('"')).remove(QLatin1Char('\\'));
+  return QStringLiteral("const w = byId(\"%1\");\nif (w) {\n%2\nreply(\"ok\");\n}")
+      .arg(id, statements);
 }
 } // namespace
 
 QString pinFloatDispatch(const QString &address) {
-  return QStringLiteral("hl.dsp.window.float({ %1 })")
-      .arg(windowSelector(address));
+  // KWin never tiles, so floating is a given; what the pin needs is to stay
+  // out of the task bar, pager and switcher, and not to keep the keyboard
+  // focus it may have been handed on mapping (the preview must not take
+  // focus from the app the user is returning to).
+  return onWindow(address, QStringLiteral(
+      "w.skipTaskbar = true; w.skipPager = true; w.skipSwitcher = true;\n"
+      "const active = workspace.activeWindow;\n"
+      "if (active && String(active.internalId) === String(w.internalId)) {\n"
+      "  const desk = workspace.currentDesktop;\n"
+      "  const back = workspace.stackingOrder.slice().reverse().find(o =>\n"
+      "    String(o.internalId) !== String(w.internalId) && o.normalWindow &&\n"
+      "    !o.minimized && !o.skipSwitcher &&\n"
+      "    (o.onAllDesktops || o.desktops.some(d => d.id === desk.id)));\n"
+      "  if (back) workspace.activeWindow = back;\n"
+      "}"));
 }
 
 QString pinPinDispatch(const QString &address) {
-  return QStringLiteral("hl.dsp.window.pin({ %1 })").arg(windowSelector(address));
+  return onWindow(address,
+                  QStringLiteral("w.keepAbove = true; w.onAllDesktops = true;"));
+}
+
+QString pinFrameDispatch(const QString &address) {
+  return onWindow(address, QStringLiteral("w.noBorder = true;"));
 }
 
 QString pinMoveDispatch(const QString &address, int x, int y) {
-  return QStringLiteral(
-             "hl.dsp.window.move({ x = %1, y = %2, relative = false, %3 })")
-      .arg(x)
-      .arg(y)
-      .arg(windowSelector(address));
+  return onWindow(address,
+                  QStringLiteral("const g = w.frameGeometry;\n"
+                                 "w.frameGeometry = {x: %1, y: %2, width: "
+                                 "g.width, height: g.height};")
+                      .arg(x)
+                      .arg(y));
 }
 
 QString pinRaiseDispatch(const QString &address) {
-  return QStringLiteral("hl.dsp.window.alter_zorder({ mode = \"top\", %1 })")
-      .arg(windowSelector(address));
+  return onWindow(address, QStringLiteral("workspace.raiseWindow(w);"));
 }
 
 QString pinFocusDispatch(const QString &address) {
-  return QStringLiteral("hl.dsp.focus({ %1 })").arg(windowSelector(address));
+  return onWindow(address, QStringLiteral("workspace.activeWindow = w;"));
 }
 
 QRect pinMonitorGeometry(const QJsonObject &monitor) {
@@ -312,8 +334,8 @@ QRect pinMonitorWorkArea(const QJsonObject &monitor) {
   const QJsonArray reserved = monitor.value(QStringLiteral("reserved")).toArray();
   if (reserved.size() != 4)
     return geometry;
-  // Hyprland reports left, top, right, bottom in logical coordinates,
-  // already accounting for the output's scale and transform.
+  // Left, top, right, bottom in logical coordinates, already accounting
+  // for the output's scale and transform.
   return geometry.adjusted(std::max(0, reserved.at(0).toInt()),
                            std::max(0, reserved.at(1).toInt()),
                            -std::max(0, reserved.at(2).toInt()),

@@ -70,6 +70,41 @@ bool runChromeThemeSmoke(const QString &outputRoot, QString &error) {
         QStringLiteral("Missing theme files did not use the neutral defaults");
     return false;
   }
+  // A KDE color scheme (kdeglobals) is read in Omarchy's place, wins over
+  // an Omarchy theme in the same directory, and takes a picked AccentColor.
+  {
+    const QString kdeDir = root.filePath(QStringLiteral("kde"));
+    QDir().mkpath(kdeDir);
+    const QString kdeglobals = QDir(kdeDir).filePath(QStringLiteral("kdeglobals"));
+    const QByteArray scheme =
+        "[Colors:Selection]\nBackgroundNormal=61,174,233\n\n"
+        "[Colors:Window]\nBackgroundNormal=32,35,38\nForegroundNormal=252,252,252\n"
+        "ForegroundInactive=161,169,177\nForegroundNeutral=246,116,0\n"
+        "[Colors:Window][Inactive]\nBackgroundNormal=1,2,3\n";
+    if (!writeFile(QDir(kdeDir).filePath(QStringLiteral("colors.toml")), dark) ||
+        !writeFile(kdeglobals, scheme)) {
+      error = QStringLiteral("Could not write the KDE theme fixture");
+      return false;
+    }
+    const ChromeTheme kde = loadChromeTheme(kdeDir);
+    if (kde.surface != QColor(32, 35, 38) || kde.foreground != QColor(252, 252, 252) ||
+        kde.accent != QColor(61, 174, 233) || kde.muted != QColor(161, 169, 177) ||
+        kde.warning != QColor(246, 116, 0)) {
+      error = QStringLiteral("kdeglobals colors were not mapped onto the chrome");
+      return false;
+    }
+    if (!writeFile(kdeglobals, scheme + "[General]\nAccentColor=200,40,90\n") ||
+        loadChromeTheme(kdeDir).accent != QColor(200, 40, 90)) {
+      error = QStringLiteral("KDE's picked AccentColor did not override the scheme");
+      return false;
+    }
+    // Without window colors (Breeze defaults unwritten) the Omarchy files apply.
+    if (!writeFile(kdeglobals, "[General]\nAccentColor=200,40,90\n") ||
+        loadChromeTheme(kdeDir).surface != QColor("#203040")) {
+      error = QStringLiteral("An empty KDE scheme hid the remaining theme");
+      return false;
+    }
+  }
   const ChromeTheme simple = loadChromeTheme(themeDir);
   if (simple.surface != QColor("#203040") ||
       simple.foreground != QColor("#edf2f7") ||

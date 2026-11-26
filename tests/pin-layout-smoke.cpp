@@ -460,21 +460,26 @@ bool runPinLayoutSmoke(QString &error) {
     return false;
   }
 
-  // The dispatch expressions are Lua for a Lua-configured Hyprland;
-  // a placement that silently does nothing is exactly the failure these guard.
-  const QString title = QStringLiteral("0x1234");
-  if (pinFloatDispatch(title) !=
-          QStringLiteral(
-              "hl.dsp.window.float({ window = \"address:0x1234\" })") ||
-      pinPinDispatch(title) !=
-          QStringLiteral(
-              "hl.dsp.window.pin({ window = \"address:0x1234\" })") ||
-      pinMoveDispatch(title, 120, 40) !=
-          QStringLiteral("hl.dsp.window.move({ x = 120, y = 40, relative = "
-                         "false, window = \"address:0x1234\" })") ||
-      pinFocusDispatch(title) !=
-          QStringLiteral("hl.dsp.focus({ window = \"address:0x1234\" })")) {
-    error = QStringLiteral("Hyprland dispatch expressions were malformed");
+  // The dispatches are KWin script bodies: each must act on exactly the
+  // listed pin and confirm with "ok"; a placement that silently does nothing
+  // is exactly the failure these guard.
+  const QString title = QStringLiteral("{12-34}");
+  const QString target = QStringLiteral("const w = byId(\"{12-34}\");");
+  const auto acts = [&](const QString &body, const QString &statement) {
+    return body.startsWith(target) && body.contains(statement) &&
+           body.endsWith(QStringLiteral("reply(\"ok\");\n}"));
+  };
+  if (!acts(pinFloatDispatch(title), QStringLiteral("w.skipSwitcher = true")) ||
+      !acts(pinPinDispatch(title), QStringLiteral("w.keepAbove = true; w.onAllDesktops = true;")) ||
+      !acts(pinFrameDispatch(title), QStringLiteral("w.noBorder = true;")) ||
+      !acts(pinMoveDispatch(title, 120, 40),
+            QStringLiteral("w.frameGeometry = {x: 120, y: 40, width: g.width, height: g.height};")) ||
+      !acts(pinRaiseDispatch(title), QStringLiteral("workspace.raiseWindow(w);")) ||
+      !acts(pinFocusDispatch(title), QStringLiteral("workspace.activeWindow = w;")) ||
+      // A quote or backslash in an id can never end the string literal.
+      !pinMoveDispatch(QStringLiteral("x\" + w(\\"), 1, 2)
+           .startsWith(QStringLiteral("const w = byId(\"x + w(\");"))) {
+    error = QStringLiteral("KWin pin dispatch scripts were malformed");
     return false;
   }
   QVector<QRect> occupied;

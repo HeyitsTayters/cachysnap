@@ -12,9 +12,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFutureWatcher>
-#include <QGuiApplication>
 #include <QObject>
-#include <QProcess>
 #include <QPromise>
 #include <QString>
 #include <QTimer>
@@ -23,29 +21,6 @@
 #include <QtLogging>
 #include <QtConcurrent/QtConcurrentRun>
 
-namespace {
-void prepareSaveAsWindow() {
-  // The overlay has no xdg-shell parent for its chooser. Without a rule,
-  // Hyprland tiles the independent dialog and rearranges the user's windows.
-  // Register before mapping, on the same worker that prepares the filename.
-  QProcess process;
-  process.start(QStringLiteral("hyprctl"),
-                {QStringLiteral("eval"),
-                 QStringLiteral("hl.window_rule({ name = \"omasnap-save-as\", "
-                                "match = { class = \"^omasnap$\", "
-                                "title = \"^Save screenshot as$\" }, "
-                                "float = true, center = true, opacity = 1 })")});
-  if (!process.waitForFinished(500)) {
-    process.kill();
-    process.waitForFinished(500);
-    qWarning("Could not configure the floating Save As window");
-  } else if (process.exitStatus() != QProcess::NormalExit ||
-             process.exitCode() != 0 ||
-             process.readAllStandardOutput().contains("error")) {
-    qWarning("Could not configure the floating Save As window");
-  }
-}
-} // namespace
 
 void CaptureEditor::cancelSaveAs() {
   // QObject stays alive after close(), and destruction can drain queued events.
@@ -79,10 +54,7 @@ void CaptureEditor::saveAs() {
     if (request == saveAsRequest_)
       showSaveAsDialog(suggested);
   });
-  const bool wayland = QGuiApplication::platformName() == QStringLiteral("wayland");
-  watcher->setFuture(QtConcurrent::run([appSlug, directory = saveAsDirectory_, wayland] {
-    if (wayland)
-      prepareSaveAsWindow();
+  watcher->setFuture(QtConcurrent::run([appSlug, directory = saveAsDirectory_] {
     const QString suggested = suggestedScreenshotPath(appSlug);
     return directory.isEmpty()
                ? suggested

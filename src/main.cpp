@@ -109,21 +109,6 @@ private:
   bool sigtermInstalled_ = false;
   QSocketNotifier *notifier_ = nullptr;
 };
-// All compositor IPC runs on a worker, including the pre-map rules. A
-// missing or wedged hyprctl is bounded and never stalls a visible editor.
-QByteArray hyprctlOutput(const QStringList &arguments) {
-  QProcess process;
-  process.start(QStringLiteral("hyprctl"), arguments);
-  if (!process.waitForFinished(500)) {
-    process.kill();
-    process.waitForFinished(500);
-    return {};
-  }
-  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-    return {};
-  return process.readAllStandardOutput();
-}
-
 } // namespace
 
 int main(int argc, char **argv) {
@@ -371,7 +356,7 @@ int main(int argc, char **argv) {
     capture.monitor.name = parser.value(QStringLiteral("handoff-monitor"));
     // Without a handoff, open where the user is, like a capture does: a
     // toast's Edit is clicked on the focused monitor, not the primary one.
-    // The lookup is optional, so a stalled hyprctl falls back to the
+    // The lookup is optional, so a stalled KWin falls back to the
     // primary screen quickly instead of delaying the editor.
     if (capture.monitor.name.isEmpty()) {
       MonitorInfo focused;
@@ -482,74 +467,10 @@ int main(int argc, char **argv) {
     // that path is accepted as the tiled look.
     editor.setMinimumSize(640, 420);
     editor.resize(naturalSize);
-    // Both rules registered before the window maps, so the compositor
-    // floats, centers, and keeps it opaque from the first frame instead of
-    // tiling briefly and popping out.
-    const bool floatingWindow = loadEditorWindowFloating(defaultConfigPath());
-    auto *rules = new QFutureWatcher<void>(&editor);
-    QObject::connect(rules, &QFutureWatcher<void>::finished, &editor,
-                     [&editor, rules, floatingWindow, naturalSize] {
-      rules->deleteLater();
-      editor.show();
-      editor.setFocus(Qt::ActiveWindowFocusReason);
-      if (!floatingWindow)
-        return;
-      auto *settle = new QTimer(&editor);
-      settle->setInterval(50);
-      settle->setSingleShot(true);
-      auto *probe = new QFutureWatcher<bool>(&editor);
-      QObject::connect(probe, &QFutureWatcher<bool>::finished, &editor,
-                       [probe, settle, attempts = 0]() mutable {
-        if (!probe->result() && ++attempts < 10)
-          settle->start();
-        else {
-          settle->deleteLater();
-          probe->deleteLater();
-        }
-      });
-      const auto placementApplied = std::make_shared<bool>(false);
-      QObject::connect(settle, &QTimer::timeout, &editor, [probe, naturalSize, placementApplied] {
-        const qint64 pid = QCoreApplication::applicationPid();
-        probe->setFuture(QtConcurrent::run([pid, naturalSize, placementApplied] {
-          const QJsonArray clients = QJsonDocument::fromJson(
-              hyprctlOutput({QStringLiteral("-j"), QStringLiteral("clients")})).array();
-          for (const QJsonValue &value : clients) {
-            const QJsonObject client = value.toObject();
-            if (client.value(QStringLiteral("pid")).toInteger() != pid)
-              continue;
-            const bool floating = client.value(QStringLiteral("floating")).toBool();
-            const QJsonArray size = client.value(QStringLiteral("size")).toArray();
-            const bool sized = size.size() == 2 &&
-                std::abs(size.at(0).toInt() - naturalSize.width()) <= 1 &&
-                std::abs(size.at(1).toInt() - naturalSize.height()) <= 1;
-            if (*placementApplied && floating && sized)
-              return true;
-            const QString selector = QStringLiteral("window = \"pid:%1\"").arg(pid);
-            const auto dispatch = [](const QString &command) {
-              return hyprctlOutput({QStringLiteral("dispatch"), command}).trimmed() == "ok";
-            };
-            if (!floating && !dispatch(QStringLiteral("hl.dsp.window.float({ %1 })").arg(selector)))
-              return false;
-            if (!dispatch(QStringLiteral("hl.dsp.window.resize({ x = %1, y = %2, relative = false, %3 })")
-                              .arg(naturalSize.width()).arg(naturalSize.height()).arg(selector)) ||
-                !dispatch(QStringLiteral("hl.dsp.window.center({ %1 })").arg(selector)))
-              return false;
-            *placementApplied = true;
-            // A successful command precedes the compositor's state update.
-            // Probe again rather than treating dispatch as confirmed placement.
-            return false;
-          }
-          return false;
-        }));
-      });
-      settle->start();
-    });
-    rules->setFuture(QtConcurrent::run([floatingWindow] {
-      hyprctlOutput({QStringLiteral("eval"), editorFloatRuleScript(floatingWindow)});
-      hyprctlOutput({QStringLiteral("eval"),
-                     QStringLiteral("hl.window_rule({ name = \"omasnap-editor-opaque\", "
-                                    "match = { class = \"^omasnap$\", title = \"^Screenshot( .+)?$\" }, opacity = 1 })")});
-    }));
+    // KWin never tiles: the window opens floating at this size wherever its
+    // placement policy puts new windows.
+    editor.show();
+    editor.setFocus(Qt::ActiveWindowFocusReason);
     const int result = application.exec();
     // The closed editor may still be retaining its recent document. A fresh
     // capture must not mistake that background save for an active overlay.

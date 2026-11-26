@@ -9,7 +9,7 @@
 #include "stroke-smoothing.hpp"
 #include "output-config.hpp"
 #include "startup-timing.hpp"
-#include "kwin-windows.hpp"
+#include "kwin-script.hpp"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -2744,104 +2744,73 @@ bool notifySavedCaptures() {
 }
 
 namespace {
-
-// The --notify toast's wording lives in Omarchy's catalog under these keys.
-constexpr std::array<std::pair<const char *, const char *>, 4> kOmarchyText{{
-    {"Screenshot saved", "capture.screenshotSaved"},
-    {"Screenshot saved and copied", "capture.screenshotSavedCopied"},
-    {"Open", "capture.screenshotOpen"},
-    {"Edit", "capture.screenshotEdit"},
-}};
-
-/// Looks up the toast's wording with omarchy-i18n, all at once. English
-/// stays wherever a lookup fails or Omarchy has no entry and echoes the key.
-std::function<QString(const QString &)> omarchyText() {
-  std::array<QProcess, kOmarchyText.size()> lookups;
-  for (std::size_t index = 0; index < kOmarchyText.size(); ++index)
-    lookups[index].start(QStringLiteral("omarchy-i18n"),
-                         {QString::fromLatin1(kOmarchyText[index].second)});
-  QHash<QString, QString> words;
-  for (std::size_t index = 0; index < kOmarchyText.size(); ++index) {
-    QProcess &lookup = lookups[index];
-    if (!lookup.waitForFinished(1000)) {
-      lookup.kill();
-      lookup.waitForFinished(100);
-      continue;
-    }
-    const QString word = QString::fromUtf8(lookup.readAllStandardOutput()).trimmed();
-    if (lookup.exitCode() == 0 && !word.isEmpty() &&
-        word != QLatin1String(kOmarchyText[index].second))
-      words.insert(QString::fromLatin1(kOmarchyText[index].first), word);
-  }
-  return [words](const QString &english) { return words.value(english, english); };
-}
-
+// Positional parameters: $1 cachysnap, $2 image, $3 recent id; the rest is
+// notify-send's argv. notify-send --wait prints the action the user chose.
+constexpr const char *kNotificationScript =
+    "exe=$1 img=$2 recent=$3; shift 3\n"
+    "[ -z \"$img\" ] && exec notify-send \"$@\"\n"
+    "case \"$(notify-send --wait \"$@\" 2>/dev/null)\" in\n"
+    "  open) exec xdg-open \"$img\" ;;\n"
+    "  default|edit)\n"
+    "    if [ -n \"$recent\" ]; then exec \"$exe\" --recent \"$recent\" \"$img\"; fi\n"
+    "    exec \"$exe\" \"$img\" ;;\n"
+    "esac\n";
 } // namespace
 
-QStringList captureNotificationArguments(
-    const QString &message, const QString &imagePath, const QString &recentId,
-    bool actions, const std::function<QString(const QString &)> &text) {
+QStringList captureNotificationArguments(const QString &message,
+                                         const QString &imagePath,
+                                         const QString &recentId,
+                                         bool actions) {
   const bool toast = actions && !imagePath.isEmpty();
-  const auto word = [&](const QString &english) {
-    return toast && text ? text(english) : english;
-  };
-  QStringList arguments{QStringLiteral("-g"), QStringLiteral(""),
-                        QStringLiteral("--app-name"), QStringLiteral("cachysnap"),
-                        QStringLiteral("-t"),
-                        toast ? QStringLiteral("7000") : QStringLiteral("4500"),
-                        word(message)};
-  if (imagePath.isEmpty())
-    return arguments;
-  QString omasnap = QDir(QCoreApplication::applicationDirPath())
+  QString program = QDir(QCoreApplication::applicationDirPath())
                         .filePath(QStringLiteral("cachysnap"));
-  if (!QFileInfo::exists(omasnap))
-    omasnap = QStringLiteral("cachysnap");
-  if (!toast) {
-    // --exec consumes the rest of the command line as the click command's
-    // argv, which omarchy-notification-send runs without shell parsing. It
-    // must come last and be given as separate words, never one quoted string.
-    arguments << QStringLiteral("Click to edit") << QStringLiteral("--image")
-              << imagePath << QStringLiteral("--exec") << omasnap
-              << QUrl::fromLocalFile(imagePath).toString(QUrl::FullyEncoded);
-    return arguments;
+  if (!QFileInfo::exists(program))
+    program = QStringLiteral("cachysnap");
+  QStringList arguments{QStringLiteral("-c"),
+                        QString::fromLatin1(kNotificationScript),
+                        QStringLiteral("cachysnap-notify"),
+                        program,
+                        imagePath,
+                        toast ? recentId : QString(),
+                        QStringLiteral("--app-name=Cachysnap"),
+                        QStringLiteral("--expire-time=%1").arg(toast ? 7000 : 4500)};
+  if (imagePath.isEmpty())
+    return arguments << QStringLiteral("--") << message;
+  arguments << QStringLiteral("--icon=%1").arg(imagePath);
+  QString body = QStringLiteral("Click to edit");
+  if (toast) {
+    const QSize size = QImageReader(imagePath).size();
+    const QFileInfo file(imagePath);
+    body.clear();
+    if (size.isValid() && file.exists()) {
+      const QLocale locale;
+      body = QStringLiteral("%1 × %2 · %3")
+                 .arg(locale.toString(size.width()),
+                      locale.toString(size.height()),
+                      locale.formattedDataSize(file.size(), 1,
+                                               QLocale::DataSizeSIFormat));
+    }
+    arguments << QStringLiteral("--action=open=Open")
+              << QStringLiteral("--action=edit=Edit");
   }
-  const QSize size = QImageReader(imagePath).size();
-  const QFileInfo file(imagePath);
-  if (size.isValid() && file.exists()) {
-    const QLocale locale;
-    arguments << QStringLiteral("%1 × %2 · %3")
-                     .arg(locale.toString(size.width()),
-                          locale.toString(size.height()),
-                          locale.formattedDataSize(file.size(), 1,
-                                                   QLocale::DataSizeSIFormat));
-  }
-  // Each action's argv runs without shell parsing, with the --with words
-  // appended, so the path stays one word however it is spelled.
-  arguments << QStringLiteral("--image") << imagePath
-            << QStringLiteral("--action") << word(QStringLiteral("Open"))
-            << QStringLiteral("xdg-open")
-            << QStringLiteral("--action") << word(QStringLiteral("Edit")) << omasnap;
-  // Edit reopens the capture's layers and undo history from the recent
-  // shelf; the saved image, appended by --with, is the fallback once the
-  // shelf has dropped it.
-  if (!recentId.isEmpty())
-    arguments << QStringLiteral("--recent") << recentId;
-  arguments << QStringLiteral("--with")
-            << imagePath;
+  // Clicking the toast itself edits, with or without buttons.
+  arguments << QStringLiteral("--action=default=Edit") << QStringLiteral("--")
+            << message;
+  if (!body.isEmpty())
+    arguments << body;
   return arguments;
 }
 
 void sendCaptureNotification(
     const QString &message, const QString &imagePath, const QString &recentId,
     const std::function<bool(const QString &, const QStringList &)> &launcher) {
-  const QString program = QStringLiteral("omarchy-notification-send");
+  const QString &program = kCaptureNotificationProgram;
   const bool toast = notifySavedCaptures() && !imagePath.isEmpty();
-  const QStringList arguments = captureNotificationArguments(
-      message, imagePath, recentId, toast,
-      toast ? omarchyText() : std::function<QString(const QString &)>{});
+  const QStringList arguments =
+      captureNotificationArguments(message, imagePath, recentId, toast);
   if (!(launcher ? launcher(program, arguments)
                  : QProcess::startDetached(program, arguments)))
-    qWarning("Could not start %s", qPrintable(program));
+    qWarning("Could not start the notification");
 }
 
 void describeFileCapture(CaptureData &capture, QImage image,

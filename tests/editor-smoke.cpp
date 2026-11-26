@@ -2790,10 +2790,6 @@ bool runPostCaptureChecks(QString &error, bool autosave) {
   if (autosave) {
     qputenv("OMASNAP_NOTIFY", "1");
     const auto restoreNotify = qScopeGuard([] { qunsetenv("OMASNAP_NOTIFY"); });
-    // Keep the wording English whatever this desktop's language is.
-    if (!executable(QStringLiteral("omarchy-i18n"),
-                    QByteArrayLiteral("#!/bin/sh\nprintf '%s' \"$1\"\n")))
-      return false;
     for (const bool fresh : {true, false}) {
       CaptureEditor editor(capture, fresh ? Mode::Region : Mode::File,
                            fresh ? QuickOutputMode::CopyAndPreview
@@ -2802,7 +2798,7 @@ bool runPostCaptureChecks(QString &error, bool autosave) {
       QStringList toast;
       editor.setProcessLauncherForTest([&](const QString &program,
                                            const QStringList &args) {
-        if (program == QStringLiteral("omarchy-notification-send"))
+        if (program == kCaptureNotificationProgram)
           toast = args;
         else
           pin = args.last();
@@ -2819,13 +2815,13 @@ bool runPostCaptureChecks(QString &error, bool autosave) {
       if (!fresh)
         QTest::keyClick(&editor, Qt::Key_S, Qt::ControlModifier);
       editor.waitForExport();
-      const QString saved = toast.isEmpty() ? QString() : toast.last();
+      // captureNotificationArguments: image at 4, recent id at 5.
+      const QString saved = toast.value(4);
       const auto removeSaved = qScopeGuard([&] { QFile::remove(saved); });
       // Edit reopens the capture's layers from the recent shelf.
-      const qsizetype recent = toast.indexOf(QStringLiteral("--recent"));
       if (editor.isVisible() || !pin.isEmpty() ||
-          !toast.contains(QStringLiteral("Open")) || recent < 0 ||
-          !findRecentSnap(toast.value(recent + 1)) ||
+          !toast.contains(QStringLiteral("--action=open=Open")) ||
+          !findRecentSnap(toast.value(5)) ||
           QImage(saved).convertToFormat(expected.format()) != expected) {
         error = QStringLiteral("--notify did not announce the saved %1 capture: %2")
                     .arg(fresh ? QStringLiteral("fresh") : QStringLiteral("edited"),
@@ -3694,17 +3690,6 @@ bool runTextOutlineCheck(QString &error) {
 bool runEditorWindowConfigCheck(QString &error) {
   const QString path =
       QDir(QDir::tempPath()).filePath(QStringLiteral("omasnap-editor-mode.conf"));
-  const QString floatRule = editorFloatRuleScript(true);
-  const QString tiledRule = editorFloatRuleScript(false);
-  if (!floatRule.contains(QStringLiteral("float = true")) ||
-      !floatRule.contains(QStringLiteral("center = true")) ||
-      tiledRule.contains(QStringLiteral("float = true")) ||
-      !tiledRule.contains(QStringLiteral("enabled = false")) ||
-      !floatRule.contains(QStringLiteral("omasnap-editor-float")) ||
-      !tiledRule.contains(QStringLiteral("omasnap-editor-float"))) {
-    error = QStringLiteral("Editor float rule script is wrong");
-    return false;
-  }
   const auto writeConf = [&path, &error](const QString &body) {
     QFile file(path);
     if (file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
@@ -3727,20 +3712,6 @@ bool runEditorWindowConfigCheck(QString &error) {
       loadEditorWindowMode(QStringLiteral("/nonexistent/omasnap.conf"));
   if (!window || overlay || absent || missing) {
     error = QStringLiteral("[editor] mode was not read as window-or-default");
-    return false;
-  }
-
-  if (!writeConf(QStringLiteral("[editor]\nwindow = tiled\n")))
-    return false;
-  const bool tiled = loadEditorWindowFloating(path);
-  if (!writeConf(QStringLiteral("[editor]\nwindow = floating\n")))
-    return false;
-  const bool floating = loadEditorWindowFloating(path);
-  QFile::remove(path);
-  const bool floatDefault =
-      loadEditorWindowFloating(QStringLiteral("/nonexistent/omasnap.conf"));
-  if (tiled || !floating || !floatDefault) {
-    error = QStringLiteral("[editor] window was not read as floating-or-tiled");
     return false;
   }
 
@@ -6539,122 +6510,115 @@ bool runRecentsShelfSmoke(QApplication &application, QString &error) {
 }
 
 /**
- * omarchy-notification-send treats everything after --exec as the click
- * command's argv and runs it without shell parsing. The saved-capture
- * notification must therefore put --exec last and pass the program and the
- * file URL as separate words; a quoted single string or a trailing -t would
- * make the click try to run a program that does not exist.
+ * Notifications run notify-send inside a detached shell that waits for the
+ * click. Paths must reach xdg-open and cachysnap as single words however
+ * they are spelled, so this runs the real script against fake commands.
  */
 bool runNotificationArgvCheck(QString &error) {
-  const QStringList plain =
-      captureNotificationArguments(QStringLiteral("Screenshot copied"));
-  if (plain.contains(QStringLiteral("--exec")) ||
-      plain.contains(QStringLiteral("--image"))) {
-    error = QStringLiteral("image-less notification carried --exec/--image");
+  QTemporaryDir directory;
+  if (!directory.isValid())
+    return false;
+  const auto writeTool = [&](const QString &name, const QByteArray &body) {
+    QFile file(directory.filePath(name));
+    return file.open(QIODevice::WriteOnly) && file.write(body) == body.size() &&
+           file.setPermissions(QFileDevice::ReadOwner | QFileDevice::ExeOwner);
+  };
+  // Each fake records its argv, one word per line; notify-send answers with
+  // the action named in the "choice" file.
+  const QByteArray record =
+      "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"${0%/*}/$(basename \"$0\").args\"\n";
+  if (!writeTool(QStringLiteral("notify-send"),
+                 record + "cat \"${0%/*}/choice\" 2>/dev/null\n") ||
+      !writeTool(QStringLiteral("xdg-open"), record) ||
+      !writeTool(QStringLiteral("editor"), record)) {
+    error = QStringLiteral("Could not create notification fakes");
     return false;
   }
-  if (plain.last() != QStringLiteral("Screenshot copied") ||
-      plain.indexOf(QStringLiteral("-t")) < 0 ||
-      plain.at(plain.indexOf(QStringLiteral("-t")) + 1) !=
-          QStringLiteral("4500")) {
+  const auto lines = [&](const QString &name) {
+    QFile file(directory.filePath(name + QStringLiteral(".args")));
+    if (!file.open(QIODevice::ReadOnly))
+      return QStringList();
+    return QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+  };
+  const auto run = [&](QStringList arguments, const QByteArray &choice) {
+    for (const QString &name : {QStringLiteral("notify-send.args"),
+                                QStringLiteral("xdg-open.args"),
+                                QStringLiteral("editor.args")})
+      QFile::remove(directory.filePath(name));
+    QFile file(directory.filePath(QStringLiteral("choice")));
+    if (!file.open(QIODevice::WriteOnly) || file.write(choice) != choice.size())
+      return false;
+    file.close();
+    arguments[3] = directory.filePath(QStringLiteral("editor"));
+    QProcess shell;
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("PATH"), directory.path() + QStringLiteral(":/usr/bin:/bin"));
+    shell.setProcessEnvironment(environment);
+    shell.start(kCaptureNotificationProgram, arguments);
+    return shell.waitForFinished(5000) && shell.exitCode() == 0;
+  };
+
+  const QStringList plain =
+      captureNotificationArguments(QStringLiteral("Screenshot copied"));
+  if (!run(plain, "") ||
+      lines(QStringLiteral("notify-send")).contains(QStringLiteral("--wait")) ||
+      lines(QStringLiteral("notify-send")).value(3) != QStringLiteral("Screenshot copied") ||
+      !lines(QStringLiteral("notify-send")).contains(QStringLiteral("--expire-time=4500"))) {
     error = QStringLiteral("image-less notification argv is wrong: %1")
-                .arg(plain.join(QStringLiteral(" | ")));
+                .arg(lines(QStringLiteral("notify-send")).join(QStringLiteral(" | ")));
     return false;
   }
 
-  const QString imagePath = QStringLiteral("/tmp/it's a/shot 1.png");
-  const QStringList saved = captureNotificationArguments(
-      QStringLiteral("Screenshot saved"), imagePath);
-  const qsizetype exec = saved.indexOf(QStringLiteral("--exec"));
-  if (exec < 0 || saved.size() != exec + 3) {
-    error = QStringLiteral("--exec must be followed by exactly program and "
-                           "URL, got: %1")
-                .arg(saved.join(QStringLiteral(" | ")));
-    return false;
-  }
-  const QString &program = saved.at(exec + 1);
-  const QString &url = saved.at(exec + 2);
-  if (program.isEmpty() || program.contains(QStringLiteral("'")) ||
-      program.contains(QStringLiteral(" ")) ||
-      !program.endsWith(QStringLiteral("cachysnap"))) {
-    error = QStringLiteral("click program is not a bare cachysnap path: %1")
-                .arg(program);
-    return false;
-  }
-  if (url != QUrl::fromLocalFile(imagePath).toString(QUrl::FullyEncoded) ||
-      !url.startsWith(QStringLiteral("file:///")) ||
-      QUrl(url).toLocalFile() != imagePath) {
-    error = QStringLiteral("click URL does not round-trip the image: %1")
-                .arg(url);
-    return false;
-  }
-  const qsizetype timeout = saved.indexOf(QStringLiteral("-t"));
-  if (timeout < 0 || timeout > exec) {
-    error = QStringLiteral("-t must precede --exec");
-    return false;
-  }
-  const qsizetype image = saved.indexOf(QStringLiteral("--image"));
-  if (image < 0 || saved.at(image + 1) != imagePath) {
-    error = QStringLiteral("--image does not carry the saved path");
-    return false;
-  }
-  // Under --notify, Open and Edit are buttons that both receive the path
-  // through --with, which must therefore end the line as one word.
-  QTemporaryDir directory;
-  const QString shotPath = directory.filePath(QStringLiteral("it's a shot 1.png"));
+  const QString shotPath = directory.filePath(QStringLiteral("it's a $shot 1.png"));
   QImage shot(1920, 1080, QImage::Format_RGB32);
   shot.fill(Qt::darkCyan);
-  if (!directory.isValid() || !shot.save(shotPath))
+  if (!shot.save(shotPath))
     return false;
-  const QStringList toast = captureNotificationArguments(
-      QStringLiteral("Screenshot saved"), shotPath, {}, true);
-  const qsizetype open = toast.indexOf(QStringLiteral("Open"));
-  const qsizetype edit = toast.indexOf(QStringLiteral("Edit"));
-  const qsizetype headline = toast.indexOf(QStringLiteral("Screenshot saved"));
-  if (toast.contains(QStringLiteral("--exec")) || open < 1 || edit < 1 ||
-      toast.at(open - 1) != QStringLiteral("--action") ||
-      toast.at(open + 1) != QStringLiteral("xdg-open") ||
-      toast.at(edit - 1) != QStringLiteral("--action") ||
-      !toast.at(edit + 1).endsWith(QStringLiteral("cachysnap")) ||
-      toast.at(toast.indexOf(QStringLiteral("--image")) + 1) != shotPath ||
-      toast.at(toast.size() - 2) != QStringLiteral("--with") ||
-      toast.last() != shotPath ||
-      !toast.at(headline + 1).startsWith(QLocale().toString(1920) +
-                                         QStringLiteral(" × ") +
-                                         QLocale().toString(1080))) {
-    error = QStringLiteral("--notify toast argv is wrong: %1")
-                .arg(toast.join(QStringLiteral(" | ")));
+  // Without --notify, clicking the toast edits the image.
+  if (!run(captureNotificationArguments(QStringLiteral("Screenshot saved"), shotPath),
+           "default\n") ||
+      lines(QStringLiteral("editor")) != QStringList{shotPath} ||
+      !lines(QStringLiteral("notify-send")).contains(QStringLiteral("--wait")) ||
+      !lines(QStringLiteral("notify-send")).contains(QStringLiteral("--icon=") + shotPath)) {
+    error = QStringLiteral("click-to-edit notification did not edit the image: %1")
+                .arg(lines(QStringLiteral("editor")).join(QStringLiteral(" | ")));
     return false;
   }
-  // Under --notify the wording comes from Omarchy's catalog, and an entry
-  // Omarchy lacks (omarchy-i18n echoes its key) stays English.
-  QFile i18n(directory.filePath(QStringLiteral("omarchy-i18n")));
-  if (!i18n.open(QIODevice::WriteOnly) ||
-      i18n.write("#!/bin/sh\ncase \"$1\" in\n"
-                 "  capture.screenshotSaved) printf 'Sk\303\246rmbillede gemt' ;;\n"
-                 "  capture.screenshotOpen) printf '\303\205bn' ;;\n"
-                 "  *) printf '%s' \"$1\" ;;\nesac\n") < 0 ||
-      !i18n.setPermissions(QFileDevice::ReadOwner | QFileDevice::ExeOwner))
+  // Under --notify, Open and Edit are buttons, and Edit reopens the layers.
+  const QStringList toast = captureNotificationArguments(
+      QStringLiteral("Screenshot saved"), shotPath, QStringLiteral("r1"), true);
+  if (!run(toast, "open\n") || lines(QStringLiteral("xdg-open")) != QStringList{shotPath}) {
+    error = QStringLiteral("Open did not reach xdg-open as one word: %1")
+                .arg(lines(QStringLiteral("xdg-open")).join(QStringLiteral(" | ")));
     return false;
-  i18n.close();
-  const QByteArray oldPath = qgetenv("PATH");
-  const auto restore = qScopeGuard([&] {
-    qputenv("PATH", oldPath);
-    qunsetenv("OMASNAP_NOTIFY");
-  });
-  qputenv("PATH", directory.path().toUtf8() + ':' + oldPath);
-  qputenv("OMASNAP_NOTIFY", "1");
-  QStringList worded;
-  sendCaptureNotification(QStringLiteral("Screenshot saved"), shotPath, {},
-                          [&](const QString &, const QStringList &args) {
-                            worded = args;
-                            return true;
-                          });
-  if (!worded.contains(QStringLiteral("Skærmbillede gemt")) ||
-      !worded.contains(QStringLiteral("Åbn")) ||
-      !worded.contains(QStringLiteral("Edit"))) {
-    error = QStringLiteral("--notify toast did not use Omarchy's wording: %1")
-                .arg(worded.join(QStringLiteral(" | ")));
+  }
+  const QStringList shown = lines(QStringLiteral("notify-send"));
+  if (!shown.contains(QStringLiteral("--action=open=Open")) ||
+      !shown.contains(QStringLiteral("--action=edit=Edit")) ||
+      !shown.contains(QStringLiteral("--expire-time=7000")) ||
+      !shown.last().startsWith(QLocale().toString(1920) + QStringLiteral(" × ") +
+                               QLocale().toString(1080))) {
+    error = QStringLiteral("--notify toast argv is wrong: %1")
+                .arg(shown.join(QStringLiteral(" | ")));
+    return false;
+  }
+  if (!run(toast, "edit\n") ||
+      lines(QStringLiteral("editor")) !=
+          QStringList{QStringLiteral("--recent"), QStringLiteral("r1"), shotPath}) {
+    error = QStringLiteral("Edit did not reopen the recent layers: %1")
+                .arg(lines(QStringLiteral("editor")).join(QStringLiteral(" | ")));
+    return false;
+  }
+  // A dismissed toast runs nothing.
+  if (!run(toast, "") || !lines(QStringLiteral("editor")).isEmpty() ||
+      !lines(QStringLiteral("xdg-open")).isEmpty()) {
+    error = QStringLiteral("A dismissed toast still ran a command");
+    return false;
+  }
+  if (!captureNotificationArguments(QStringLiteral("Screenshot saved"), shotPath)
+           .value(3)
+           .endsWith(QStringLiteral("cachysnap"))) {
+    error = QStringLiteral("Notification does not launch cachysnap");
     return false;
   }
   sendCaptureNotification(QStringLiteral("smoke"));
@@ -12673,12 +12637,12 @@ int main(int argc, char **argv) {
   if (!smokeState.isValid())
     return 18;
   qputenv("XDG_STATE_HOME", smokeState.path().toUtf8());
-  // Outputs notify through omarchy-notification-send. Answer those with a
+  // Outputs notify through notify-send. Answer those with a
   // no-op so a run on a desktop does not post notifications for temporary
   // PNGs that are gone before the daemon loads them.
   QTemporaryDir quietCommands;
   QFile notifier(QDir(quietCommands.path())
-                     .filePath(QStringLiteral("omarchy-notification-send")));
+                     .filePath(QStringLiteral("notify-send")));
   if (!quietCommands.isValid() || !notifier.open(QIODevice::WriteOnly) ||
       notifier.write("#!/bin/sh\n") < 0 ||
       !notifier.setPermissions(QFileDevice::ReadOwner |
@@ -12686,6 +12650,14 @@ int main(int argc, char **argv) {
     return 226;
   notifier.close();
   qputenv("PATH", quietCommands.path().toUtf8() + ':' + qgetenv("PATH"));
+  // Every KWin script request fails unless a check installs its own answers,
+  // so no check can list, move or focus windows in the developer's session.
+  QFile kwin(QDir(quietCommands.path()).filePath(QStringLiteral("kwin")));
+  if (!kwin.open(QIODevice::WriteOnly) || kwin.write("#!/bin/sh\nexit 1\n") < 0 ||
+      !kwin.setPermissions(QFileDevice::ReadOwner | QFileDevice::ExeOwner))
+    return 226;
+  kwin.close();
+  qputenv("OMASNAP_TEST_KWIN", kwin.fileName().toUtf8());
 
   // Live output capture against a real compositor (the smoke's own Wayland
   // connection; Qt's platform does not matter): open a session on the named
