@@ -1,0 +1,18 @@
+post_install() {
+  cat <<'MSG'
+==> Cachysnap: default shortcuts are Print and Meta+Shift+S. Spectacle claims
+    the same keys, and KDE gives each key to one app, so if Spectacle is
+    installed reassign them in System Settings > Keyboard > Shortcuts
+    (Spectacle > Launch Spectacle, then Cachysnap). Log out and back in if
+    Cachysnap is not listed yet.
+==> Auto-scroll capture needs /dev/uinput. To grant it to the logged-in
+    user (this also lets that user's programs inject input):
+      sudo ln -s /usr/share/cachysnap/70-cachysnap-uinput.rules /etc/udev/rules.d/
+      sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput
+    Without it, scroll capture falls back to scrolling by hand.
+MSG
+}
+
+post_upgrade() {
+  :
+}

@@ -1,0 +1,7 @@
+# Lets the logged-in seat user create the virtual mouse Cachysnap's
+# auto-scroll capture drives (/dev/uinput). This also lets any program that
+# user runs inject input, which is why it is not enabled by default; without
+# it, scroll capture falls back to scrolling by hand. Enable with:
+#   sudo ln -s /usr/share/cachysnap/70-cachysnap-uinput.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

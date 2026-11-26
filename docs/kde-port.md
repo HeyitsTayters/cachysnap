@@ -144,4 +144,25 @@ and the wayland-scanner/wayland-client build dependencies are gone.
   Manual scroll capture runs on ScreenShot2 grabs (~14 ms per 3440×1440
   frame).
 
-Next: step 6 (PKGBUILD, KDE global shortcut).
+Step 6 (done, 2026-11-25):
+- `packaging/arch/PKGBUILD` (`cachysnap-git`) builds the committed HEAD of
+  this checkout (`git+file://`); `cd packaging/arch && makepkg -si`. Swap
+  `source=` for a git URL once the fork has a remote. No `check()`: see the
+  machine-dependent smoke checks above.
+- Global shortcuts the KDE way: the desktop file carries
+  `X-KDE-Shortcuts=Print,Meta+Shift+S` plus Region/Window/Fullscreen/Scroll
+  actions (no default keys), and is also installed to `share/kglobalaccel`.
+  kglobalaccel gives a key to one component, so with Spectacle installed the
+  keys must be moved off "Launch Spectacle"; the package's install message
+  says how. On this machine they were moved at runtime over D-Bus
+  (`setForeignShortcut` to clear Spectacle, `doRegister` + `setShortcut`
+  for `cachysnap.desktop`); Spectacle's `_launch=none` is persisted in
+  `kglobalshortcutsrc`. Note kglobalaccel lives inside kwin_wayland in
+  Plasma 6, so "restart the service" means restarting KWin — don't.
+- `/dev/uinput` access ships as an opt-in udev rule
+  (`share/cachysnap/70-cachysnap-uinput.rules`, uaccess tag): it lets the
+  seat user's programs inject input, so it is not enabled automatically.
+
+All six plan steps are done. Open items: hands-on testing of the
+interactive overlay, pin fan/drag, multi-monitor pins, real auto-scroll,
+notification buttons; README still describes upstream Omasnap/Omarchy.

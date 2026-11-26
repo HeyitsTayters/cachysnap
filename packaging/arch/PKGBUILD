@@ -1,0 +1,53 @@
+# Builds Cachysnap from the committed HEAD of this checkout:
+#   cd packaging/arch && makepkg -si
+# Point source= at a git URL to build from a remote instead.
+pkgname=cachysnap-git
+pkgver=0
+pkgrel=1
+pkgdesc='Fast screenshot and annotation overlay for KDE Plasma (KWin Wayland), a fork of Omasnap'
+arch=(x86_64)
+url='https://github.com/tobi/omasnap'
+license=(MIT)
+depends=(
+  gcc-libs glibc
+  qt6-base          # Core, DBus, Gui, Widgets, Concurrent
+  qt6-wayland
+  layer-shell-qt
+  libdeflate
+  kwin              # ScreenShot2 capture, window/pin scripting
+  wl-clipboard      # wl-copy / wl-paste
+  libnotify         # notify-send
+  xdg-utils         # xdg-open for a notification's Open
+)
+makedepends=(cmake git)
+optdepends=(
+  'tesseract: copy text from a screenshot (OCR)'
+  'tesseract-data-eng: English OCR data'
+)
+provides=(cachysnap)
+conflicts=(cachysnap)
+install=cachysnap.install
+source=("cachysnap::git+file://$(realpath "$startdir/../..")")
+sha256sums=(SKIP)
+
+pkgver() {
+  cd cachysnap
+  git describe --long --tags --match 'v[0-9]*' | sed 's/^v//; s/-/.r/; s/-/./'
+}
+
+build() {
+  # OMASNAP_VERSION: the version the binary reports, from the same tag.
+  cmake -S cachysnap -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DOMASNAP_VERSION="$pkgver"
+  cmake --build build
+}
+
+# No check(): two smoke checks depend on the build machine's fonts and Qt's
+# PNG encoder (docs/kde-port.md). Run bin/test in a checkout instead.
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 cachysnap/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

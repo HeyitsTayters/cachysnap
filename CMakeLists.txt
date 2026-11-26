@@ -139,6 +139,14 @@ configure_file(cachysnap.desktop.in "${CMAKE_CURRENT_BINARY_DIR}/cachysnap.deskt
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cachysnap.desktop"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
 )
+# kglobalaccel reads default shortcuts (X-KDE-Shortcuts) from here.
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cachysnap.desktop"
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/kglobalaccel"
+)
+# Opt-in udev rule for auto-scroll's /dev/uinput access; see the file.
+install(FILES packaging/70-cachysnap-uinput.rules
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/cachysnap"
+)
 install(FILES cachysnap.svg
   DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
 )
