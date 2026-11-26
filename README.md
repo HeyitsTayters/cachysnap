@@ -1,17 +1,25 @@
-# Omasnap
+# Cachysnap
 
-See the [releases](https://github.com/omacom/omasnap/releases) for what changed in each version.
+A fast, native screenshot and annotation overlay for **KDE Plasma 6 on KWin
+Wayland**. Cachysnap is a fork of [Omasnap](https://github.com/tobi/omasnap)
+(MIT), which targets Omarchy and Hyprland; this fork replaces every
+Hyprland-specific path with a KWin one. The editor, annotation tools,
+stitching and pins are upstream's. See [docs/kde-port.md](docs/kde-port.md)
+for how the port maps Hyprland to KWin.
 
-A native Wayland screenshot and annotation overlay designed for Omarchy and Hyprland.
-It captures the focused monitor before mapping an exclusive layer-shell surface, so the
-editor never appears in its own screenshot. The editor retains annotations as movable,
-resizable vector layers and preserves the monitor's native pixels on scaled displays.
+It captures the focused monitor through KWin's screenshot interface before
+mapping an exclusive layer-shell surface, so the editor never appears in its own
+screenshot. The editor retains annotations as movable, resizable vector layers
+and preserves the monitor's native pixels on scaled displays.
 
 Select a capture and it copies straight to the clipboard, with a floating preview for
 copying again, dragging into another app, or opening the editor on demand.
 The preview fades after 7 seconds of idle time. Hovering and unfinished actions
 pause its countdown. The pin button, `Ctrl+P`, `T` while hovered, or dragging the
 preview keeps it on screen.
+
+The demo below is upstream's, recorded on Hyprland; Cachysnap looks the same apart
+from following your KDE colors.
 
 [![Looping Omasnap demonstration](assets/omasnap.gif)](assets/omasnap.mp4)
 
@@ -69,15 +77,16 @@ preview keeps it on screen.
   icon swaps to a split-plus while Ctrl is down.
   Moving or resizing an existing layer suspends the armed tool's action until
   release, then leaves the tool ready for the next canvas gesture.
-- Pin a finished capture as a bottom-right floating compositor window, launched
-  from the same `omasnap` executable and visible on every workspace.
+- Pin a finished capture as a bottom-right floating window, launched from the
+  same `cachysnap` executable, kept above other windows and on every virtual
+  desktop.
   Pins form a compact deck with the recents shelf's alternating tilt while
   idle; hover to straighten and fan them out.
   Dropping a pin partly off-screen or underneath a bar brings it fully back
   inside the monitor where the drag started, with the same 14-pixel gap as
   the stack from any screen edge or reserved bar area.
-- Crash-resistant working documents under `/run/user/<UID>/omasnap/` (falling back to
-  a private `/tmp/omasnap-<UID>/`): the original source image plus a sidecar JSON
+- Crash-resistant working documents under `/run/user/<UID>/cachysnap/` (falling back to
+  a private `/tmp/cachysnap-<UID>/`): the original source image plus a sidecar JSON
   operation log. Undo still works after a crash or `--file` reopen. Saving and
   copying write a normal flattened PNG to the clipboard or `~/Pictures/Screenshots`.
 - Verified PNG clipboard output through `wl-copy`/`wl-paste`, plus timestamped files
@@ -89,78 +98,98 @@ preview keeps it on screen.
   hides the shelf, and it stays hidden until `Space` brings it back.
 - Correct native-pixel export on fractional or integer-scaled monitors.
 - Pins, editor controls, tooltips, and selection outlines follow the current
-  Omarchy theme, including live theme changes. Screenshot pixels, annotation
+  KDE color scheme, including live changes. Screenshot pixels, annotation
   colors, and exported backdrops keep their chosen colors.
 
 ## Platform scope
 
-The supported target is **Wayland + Hyprland**, with Omarchy as the primary integration.
-The renderer, layer surface, clipboard, and monitor capture use Wayland protocols;
-monitor/window discovery currently calls `hyprctl`. The focused output is captured
-in-process through `ext-image-copy-capture` before the layer maps. Selection displays
-that captured frame, while the annotation editor uses
-a translucent layer scrim over the live desktop and draws only the selected capture.
-Another Wayland compositor could support the application after supplying equivalent
-monitor and window discovery; generic Wayland support is not claimed by 1.0.
+The supported target is **KDE Plasma 6 on KWin Wayland** (developed on CachyOS
+with Plasma 6.8). There is no runtime compositor switching: Hyprland, other
+wlroots compositors and X11 are not supported by this fork; use upstream Omasnap
+on Hyprland.
+
+How it talks to KWin:
+
+- **Capture:** the restricted `org.kde.KWin.ScreenShot2` D-Bus interface,
+  at native resolution and without the cursor. KWin only answers an installed
+  `cachysnap` whose desktop file grants that interface (see below), so a binary
+  run from the build tree is refused.
+- **Focused monitor:** KWin's `activeOutputName()` plus Qt's screen geometry.
+- **Window selection and pins:** short-lived KWin scripts that list windows,
+  and move, raise, focus and keep the pins above.
+- **Overlay:** a layer-shell surface (LayerShellQt).
+- **Auto-scroll:** a uinput virtual mouse, as KWin offers no virtual-pointer
+  protocol.
 
 Runtime commands used by the application:
 
-- `hyprctl`
 - `wl-copy` and `wl-paste`
-- `tesseract`
-- `omarchy-notification-send` when available; saved captures include a thumbnail and
-  reopen in Omasnap when clicked. Notification failure does not invalidate output.
+- `notify-send` (libnotify) and `xdg-open`: saved captures can be reopened
+  for editing from the notification. Notification failure does not invalidate
+  output.
+- `tesseract` for OCR (optional)
 
-## Install on Omarchy
+## Install
 
-Omarchy installs Omasnap as a package, built by `pkgbuilds/omasnap` in [omacom/omarchy-pkgs](https://github.com/omacom/omarchy-pkgs) from each release. Installing it does not modify Hyprland configuration.
+### Package (Arch / CachyOS)
 
-Pinned-window placement uses the Lua dispatcher on Omarchy’s Hyprland.
-
-### Hyprland binding
-
-Paste this into a Lua config loaded after `require("default.hypr.omarchy")`:
-
-```lua
-hl.unbind("PRINT")
-hl.unbind("F12")
-hl.unbind("ALT + SHIFT + 4")
-
-o.bind("PRINT", "Screenshot", "omasnap")
-o.bind("F12", "Screenshot", "omasnap")
-o.bind("ALT + SHIFT + 4", "Screenshot", "omasnap")
-
-hl.layer_rule({
-  match = { namespace = "^omasnap$" },
-  no_anim = true,
-  animation = "none",
-})
-```
-
-Do not add `no_screen_share = true` to the Omasnap layer rule. Hyprland
-replaces an excluded layer's entire rectangle with black in captures, including
-transparent areas. Because the scrolling overlay covers the monitor, that rule
-blacks out the live region and prevents stitching. If you used an earlier version
-of these instructions, remove that property and reload Hyprland before capturing
-again. Ordinary captures already grab the screen before the overlay appears.
-
-Each of these keys toggles: the first press opens the overlay, the next press dismisses it.
-
-Apply and verify:
+`packaging/arch/PKGBUILD` builds a `cachysnap-git` package from the committed
+state of this checkout:
 
 ```bash
-hyprctl reload
-hyprctl configerrors
-hyprctl binds -j | jq -c \
-  '[.[] | select(.description == "Screenshot") | {modmask,key,description}]'
+cd packaging/arch
+makepkg -si
 ```
 
-`omarchy plugin add` is intentionally not used. Omarchy plugins are Quickshell QML
-extensions; they do not install native executables or system packages.
+It installs the binary, the desktop entry (with the ScreenShot2 grant), the
+default global shortcuts, the icon, and the licenses.
 
 ### Building by hand
 
-The dependencies are the `depends` and `makedepends` in that PKGBUILD. `bin/build` builds into `build/`, so `build/omasnap` runs without installing, and `cmake --install build --prefix ~/.local` installs the binary, desktop entry, icon and font licenses under `~/.local`.
+The dependencies are the `depends` and `makedepends` in that PKGBUILD:
+Qt 6.8+ (base, wayland), LayerShellQt, libdeflate, KWin, wl-clipboard,
+libnotify and xdg-utils, plus CMake and git to build. `bin/build` builds into
+`build/`.
+
+Captures only work from an installed copy, because KWin checks the caller's
+executable against its desktop file. To install into `~/.local`:
+
+```bash
+cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build
+cmake --install build
+kbuildsycoca6
+```
+
+The desktop file's `Exec` is the absolute path of the installed binary, so
+run that copy (`~/.local/bin/cachysnap`), not `build/cachysnap`.
+
+### Global shortcuts
+
+The desktop entry declares **Print** and **Meta+Shift+S** as default global
+shortcuts, the same way Spectacle does, and adds **Capture Region**,
+**Capture Window**, **Capture Current Monitor** and **Capture Scrolling Region**
+actions without default keys. KDE gives each key to one application only, so
+while Spectacle holds Print and Meta+Shift+S (its default), Cachysnap's
+defaults stay unassigned. Move them in **System Settings → Keyboard →
+Shortcuts**: clear them from *Spectacle → Launch Spectacle*, then assign them
+to *Cachysnap*. Bind the capture actions there too if you want them. A newly
+installed Cachysnap appears in that list after logging out and back in.
+
+### Auto-scroll and `/dev/uinput`
+
+Automatic scroll capture drives the page with a uinput virtual mouse, so it
+needs write access to `/dev/uinput`. Many systems already grant it to the
+logged-in user (Steam's device rules do, for example). Otherwise the package
+ships an opt-in udev rule; it is not enabled automatically because it also
+lets any program you run inject input:
+
+```bash
+sudo ln -s /usr/share/cachysnap/70-cachysnap-uinput.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput
+```
+
+Without it, scroll capture still works when you scroll by hand.
 
 ## CLI capture modes
 
@@ -169,25 +198,25 @@ click a window to capture it, or click outside every window to capture the
 focused monitor:
 
 ```bash
-omasnap
+cachysnap
 ```
 
 Explicit starting modes:
 
 ```bash
-omasnap --capture-region
-omasnap --capture-window
-omasnap --capture-fullscreen
+cachysnap --capture-region
+cachysnap --capture-window
+cachysnap --capture-fullscreen
 ```
 
 Scroll capture stitches a region that is taller (or wider) than the screen:
 
 ```bash
-omasnap --scroll
+cachysnap --scroll
 ```
 
 Drag a region, then pick a direction: **Scroll ↓ / →** scrolls the page
-yourself while omasnap captures each step, and **Auto ↓ / →** scrolls it for
+yourself while Cachysnap captures each step, and **Auto ↓ / →** scrolls it for
 you, one acknowledged notch at a time, stopping when the page stops moving.
 The frames are aligned and stitched into one image, copied, and shown in a timed
 preview. Keep it with the pin button, `Ctrl+P`, or `T` while hovered, or open its
@@ -196,15 +225,15 @@ editor to annotate it; `Ctrl`+wheel zooms and the wheel scrolls it.
 Positional capture modes are also accepted:
 
 ```bash
-omasnap region
-omasnap windows
-omasnap fullscreen
-omasnap smart
+cachysnap region
+cachysnap windows
+cachysnap fullscreen
+cachysnap smart
 ```
 
 These options choose what is initially selected. Completing a selection saves it, copies it,
 and shows a preview that fades after 7 seconds of idle time unless kept. Existing
-previews and pins are ordinary compositor windows and remain visible in later
+previews and pins are ordinary windows and remain visible in later
 screen captures; close or move them aside when they cover the next capture area.
 
 For annotation before any output, add `--editor overlay` or `--editor window`.
@@ -222,20 +251,18 @@ only, `--save` to save only, or both flags to copy and save. Region and window c
 fullscreen captures output immediately. Quick output cannot be combined with `--file`,
 `--clipboard`, or `--pin`.
 
-Add `--notify` to announce every saved capture in a notification instead of a preview,
-like Omarchy's saved screen recordings: the capture's thumbnail and size, with **Open**
-to view the saved PNG and **Edit** to annotate it, worded in Omarchy's language through
-`omarchy-i18n`. Omarchy passes it once its `omarchy-notification-send` takes `--action`
-buttons. Pins and editors opened from that
-capture keep the option. Copy-only captures still show their preview, since there is
-no file to open.
+Add `--notify` to announce every saved capture in a notification instead of a preview:
+the capture's thumbnail and size, with **Open** to view the saved PNG and **Edit** to
+annotate it (clicking the notification itself also edits). Pins and editors opened from
+that capture keep the option. Copy-only captures still show their preview, since there
+is no file to open.
 
 ### One instance, toggled by the same hotkey
 
 Only one capture overlay runs at a time, guarded by a lock file in the runtime snapshot
-directory. Starting omasnap while an overlay is open sends the running instance `SIGTERM`,
+directory. Starting cachysnap while an overlay is open sends the running instance `SIGTERM`,
 which it handles with a clean Qt shutdown; the new process then exits without capturing.
-Pressing `PRINT` therefore opens the overlay and pressing it again dismisses it.
+Pressing `Print` therefore opens the overlay and pressing it again dismisses it.
 
 Every capture invocation dismisses this way, quick output included: `--copy`/`--save`
 while an overlay is open closes the overlay and outputs nothing, rather than screenshotting
@@ -260,23 +287,23 @@ Exit codes:
 
 ### Edit an existing or clipboard image
 
-Point omasnap at any readable image and it opens straight into the annotation editor
+Point cachysnap at any readable image and it opens straight into the annotation editor
 with the whole image selected, skipping the screen-capture step:
 
 ```bash
-omasnap ~/Pictures/Screenshots/screenshot-2026-08-11_10-00-00.png
+cachysnap ~/Pictures/Screenshots/screenshot-2026-08-11_10-00-00.png
 # or
-omasnap --file /path/to/capture.png
+cachysnap --file /path/to/capture.png
 ```
 
 New PNG exports retain their logical display size, so reopening a 2× capture
-from Omaroll or a file browser keeps its original size in the annotator while
+from an image viewer or file browser keeps its original size in the annotator while
 preserving every native pixel. This also covers cropped, framed, and scrolling
 captures. Images without this metadata use their pixel dimensions; print DPI
 alone is not treated as a screenshot's display scale.
 
-Omasnap is also listed under Open With for images in a file manager, such as
-Folio, without becoming the default image viewer. After a manual install into
+Cachysnap is also listed under Open With for images in a file manager, such as
+Dolphin, without becoming the default image viewer. After a manual install into
 `~/.local`, run `update-desktop-database ~/.local/share/applications` once so
 the list picks it up (it comes with `desktop-file-utils`, which GTK already
 pulls in); a packaged install does this on its own.
@@ -284,23 +311,23 @@ pulls in); a packaged install does this on its own.
 To open the image currently on the Wayland clipboard:
 
 ```bash
-omasnap --clipboard
+cachysnap --clipboard
 ```
 
 The clipboard must offer readable image data. Text-only clipboard contents return an
 error instead of opening an empty editor. Reading an image format stops as soon as it
 passes 256 MiB, and the next offered format is tried; the image is refused if none fits.
 
-File URLs are accepted too. A saved capture notification's "Click to edit" action launches
-`omasnap` on the finished screenshot, so it can be reopened and re-annotated. The action is
-handed to `omarchy-notification-send` as `--exec <omasnap> <file:// URL>`, separate argv
-words after a trailing `--exec`, which the shell runs directly without shell parsing.
+File URLs are accepted too. A saved capture's notification launches `cachysnap` on the
+finished screenshot when clicked, so it can be reopened and re-annotated. It runs
+`notify-send --wait` inside a small detached shell and passes the path to `cachysnap`
+or `xdg-open` as a single argument, never through shell parsing.
 
 ### Recent captures
 
 Every completed capture keeps its working document, source plus operation log,
 on a shelf of the five most recent under
-`~/.local/state/omasnap/recent/` (`OMASNAP_RECENT_DIR` overrides). The select
+`~/.local/state/cachysnap/recent/` (`OMASNAP_RECENT_DIR` overrides). The select
 overlay shows them as a small stack of cards on the right; hovering fans them out
 and clicking one reopens that capture in the editor, undo history intact, in place
 of a new screenshot. `Space` hides the shelf, and later captures keep it hidden
@@ -314,32 +341,30 @@ The output still completes immediately. Persistence errors are logged.
 
 ### Theme
 
-Omasnap reads the current Omarchy palette from
-`~/.local/state/omarchy/current/theme/colors.toml` and uses the surface, control,
-tooltip, and border colors in `shell.toml` when present. Theme changes update
-open windows automatically; missing or invalid values use readable defaults.
-Chrome fonts stay pinned, and loading colors does not load a desktop Qt theme
-plugin or add a startup dependency.
+Cachysnap follows the KDE color scheme in `~/.config/kdeglobals`: the window
+background and text, the inactive and neutral text colors, the selection color
+(or the accent color picked in System Settings) for highlights, and the
+tooltip colors. Changing the color scheme updates open windows automatically;
+missing or invalid values use readable defaults. Without a KDE scheme, an Omarchy
+theme directory is still read as upstream does. Chrome fonts stay pinned, and
+loading colors does not load a desktop Qt theme plugin or add a startup dependency.
 
 ### Configuration (optional)
 
-Omasnap has no settings UI and runs fine with no config at all. If you want to
+Cachysnap has no settings UI and runs fine with no config at all. If you want to
 change where screenshots land or what they are called, create
-`~/.config/omasnap/omasnap.conf` (INI format); every key is optional:
+`~/.config/cachysnap/cachysnap.conf` (INI format); every key is optional:
 
 ```ini
 [editor]
 # overlay (default): the editor fills the screen as a fullscreen overlay.
-# window: the editor opens as a normal compositor window, tiled or floated
-# by the compositor, so a capture can be annotated next to another window.
+# window: the editor opens as a normal window, so a capture can be
+# annotated next to another window.
 # W switches a live editor between the two either way, and --editor
 # window|overlay overrides this per invocation.
 # This chooses the on-demand editor's presentation; fresh captures still
 # copy and show a timed preview unless --editor is explicitly passed.
 mode = overlay
-# floating (default): a windowed editor asks the compositor to float it at
-# the capture's natural size. tiled: it joins the tiling layout instead.
-window = floating
 # opaque (default): a windowed editor paints a solid backdrop.
 # translucent: it keeps the overlay's see-through dim.
 backdrop = opaque
@@ -377,26 +402,26 @@ Filename tokens:
 |---|---|
 | `{date}` | `2026-08-23` (yyyy-MM-dd) |
 | `{time}` | `14-05-09` (HH-mm-ss) |
-| `{app}` | Slug of the app under the selection, e.g. `firefox`, `alacritty`, `nautilus` (from the Hyprland window class). Empty for fullscreen captures, file edits, and when nothing is known — the separator before or after it is dropped too, so the default pattern gives `screenshot-2026-08-23_14-05-09.png`. |
+| `{app}` | Slug of the app under the selection, e.g. `firefox`, `alacritty`, `nautilus` (from the KWin window class). Empty for fullscreen captures, file edits, and when nothing is known — the separator before or after it is dropped too, so the default pattern gives `screenshot-2026-08-23_14-05-09.png`. |
 
 The default keeps the date first so the folder always sorts chronologically:
 `screenshot-2026-08-23_14-05-09-firefox.png`. Anything else in the pattern is
 literal text (`screenshot-` is just a string). A name that already exists
 gets `-2`, `-3`, … appended.
 
-Environment overrides (`OMASNAP_SCREENSHOT_DIR` takes precedence over the config):
+Environment overrides (`OMASNAP_SCREENSHOT_DIR` takes precedence over the config; the
+`OMASNAP_*` names are kept from upstream):
 
 ```bash
-OMASNAP_SCREENSHOT_DIR="$HOME/Pictures/Captures" omasnap
-OMASNAP_OCR_LANGS="eng+deu" omasnap
+OMASNAP_SCREENSHOT_DIR="$HOME/Pictures/Captures" cachysnap
+OMASNAP_OCR_LANGS="eng+deu" cachysnap
 # Thai plus English:
-OMASNAP_OCR_LANGS="tha+eng" omasnap
+OMASNAP_OCR_LANGS="tha+eng" cachysnap
 ```
 
 Install the corresponding Tesseract language data before adding a language to
-`OMASNAP_OCR_LANGS`. When unset, omasnap falls back to Omarchy's
-`OMARCHY_OCR_LANGS` (which commonly includes the user's script, e.g.
-`tha+eng`), then to `eng`.
+`OMASNAP_OCR_LANGS`. When unset, Cachysnap falls back to `OMARCHY_OCR_LANGS`
+if set, then to `eng`.
 
 ## Controls
 
@@ -427,7 +452,7 @@ controls to return focus from the live page.
 | `Tab` / `Shift+Tab` | Cycle the region's shape: free (default), square, 3:4, 16:9; works mid-drag |
 | `S` | Toggle scrolling-region mode |
 | `E` / `A` | Toggle annotation after capture; the capture guide shows on/off, and the choice also applies to scrolling captures |
-| `R` | Restore the last drawn region, including from a previous Omasnap launch in this login session (same monitor and overlay size) |
+| `R` | Restore the last drawn region, including from a previous Cachysnap launch in this login session (same monitor and overlay size) |
 | `SUPER + Arrow` | Move among windows in window mode |
 | `Enter` | Capture the highlighted window |
 | `Ctrl+A` | Select the full focused monitor |
@@ -435,8 +460,8 @@ controls to return focus from the live page.
 | `Space` | Hide or show the recent captures; the choice is remembered |
 | `Esc` | Dismiss; cancel a selection drag if one is in progress |
 
-Region memory is stored in Omasnap's private runtime directory. It survives
-closing and reopening Omasnap and lasts until those runtime files are removed
+Region memory is stored in Cachysnap's private runtime directory. It survives
+closing and reopening Cachysnap and lasts until those runtime files are removed
 (normally when the login session ends). A region from another monitor, a
 different overlay size, or outside the current screen is ignored; draw a new
 region after changing the display layout.
@@ -463,7 +488,7 @@ region after changing the display layout.
 | `B` | Cycle shadowed colors, window gray (shadowed and flat), and Off |
 | `Shift+B` | Toggle the screenshot card's drop shadow; on by default |
 | `G` / `Shift+G` | Cycle canvas boundaries forward/backward: Framed, Overflow, Image. Framed auto-grows with the normal frame; Overflow grows only the sides needed by annotations with no frame; Image clips at the original screenshot edge |
-| `W` | Re-present the editor as a normal compositor window, or back as the fullscreen overlay; selection, layers, and undo history carry over |
+| `W` | Re-present the editor as a normal window, or back as the fullscreen overlay; selection, layers, and undo history carry over |
 | `1`–`8` | Set annotation color; `7` is black and `8` is white |
 | Wheel | Scale selected layer, magnify the spotlight under the cursor, or change active tool size (`Alt`+wheel: selected pen smoothing from 0–6, the next pen's smoothing when none is selected, rectangle corner radius, or spotlight border); while just viewing a zoomed capture, scroll it like a document |
 | `Shift`+wheel | Scroll a zoomed capture sideways (a wide stitch); never changes the zoom |
@@ -510,20 +535,20 @@ the preview available throughout annotation.
 
 In the editor, `Ctrl+P` or `P` renders a capture that stays pinned. It writes a
 `pin-<pid>-<n>-<random>.png` under the runtime snapshot directory, and launches
-the same `omasnap` executable in
-detached pin mode. Hyprland floats and pins each window on every workspace.
+the same `cachysnap` executable in
+detached pin mode. Each pin is kept above other windows, on every virtual
+desktop, and out of the task bar and window switcher.
 Idle pins overlap in a compact deck at the focused monitor's bottom-right
 corner, newest in front. The front card stays straight; the cards behind it
 alternate the same growing lean as the recents shelf: −3°, +6°, −9°, +12°.
-Omasnap paints the rounded frames with the images so their edges tilt together,
-with transparent corners that take no input. Theme changes keep this single frame
-without adding a second compositor outline.
+Cachysnap paints the rounded frames with the images so their edges tilt together,
+with transparent corners that take no input. KWin is told to draw no decoration, so there is no second outline.
 Hover to straighten and fan them upward into fully exposed cards, wrapping into
 further columns when needed. The front card stays anchored; moving between cards
 keeps the fan open, and leaving folds it after a short delay. Placement accounts for
 monitor origins, scaling and rotation, respecting bars on any edge and leaving
-a 14-pixel gap inside the usable area. It reserves each new target while the
-compositor animates it. If no on-screen slot fits, automatic packing leaves the window
+a 14-pixel gap inside the usable area. It reserves each new target while
+KWin moves it. If no on-screen slot fits, automatic packing leaves the window
 where the compositor placed it.
 
 Captures use fast lossless PNG encoding. The corner card loads a separate small
@@ -550,8 +575,9 @@ of the image, with text labels and no tooltips. The pin button sits beside **×*
 at the top-right; the drag handle, file-path button, and folder button sit at
 the top-left.
 Icon buttons use compact, dark tooltips for their actions and shortcuts.
-Pins follow normal mouse focus while hovered and keep focus with the current
-app when first created.
+A new pin hands keyboard focus straight back to the app you were using. KWin
+focuses on click by default, so click a pin before using its keyboard shortcuts
+(upstream's Hyprland setup followed the mouse).
 Closing an active or hovered pin focuses the next pin on that monitor, starting
 with the front of the remaining stack, so repeated `X` presses dismiss them
 without needing another mouse movement. Opening a pin for annotation keeps
@@ -559,8 +585,8 @@ the pin in place and gives focus to the editor. One `Esc` dismisses the editor
 and updates that same pin, including any text being typed. Reopening it restores
 the editable layers and undo history. `P` / `Ctrl+P` in that editor returns to
 the existing pin too.
-While the overlay is open, a compositor close aimed at a pin (including stock
-`Super+W`) dismisses the overlay as `Esc` would, leaving the pins in place.
+While the overlay is open, a window-close shortcut aimed at a pin dismisses the
+overlay as `Esc` would, leaving the pins in place.
 Automatic expiry compacts the stack without transferring keyboard focus.
 
 | Input on a pin | Action |
@@ -585,8 +611,7 @@ The folder button follows the default `inode/directory` application. It asks
 that application to select the screenshot through `FileManager1.ShowItems` when
 supported, otherwise opens the containing folder with `xdg-open`.
 
-Hyprland placement uses runtime dispatches and
-requires no user window rules. The controls use the annotation toolbar’s vector
+Placement runs short-lived KWin scripts and needs no window rules. The controls use the annotation toolbar’s vector
 icons, including Lucide’s pin drawn directly by the renderer.
 
 Canvas boundary changes affect only preview and export clipping. The complete vector
@@ -627,14 +652,23 @@ For live launch profiling, the binary has an opt-in millisecond trace from `main
 through the first completed overlay paint:
 
 ```bash
-OMASNAP_PROFILE_STARTUP=1 ./build/omasnap 2>startup.log
+OMASNAP_PROFILE_STARTUP=1 ~/.local/bin/cachysnap 2>startup.log
 ```
 
-The trace also breaks native capture into Wayland registry, buffer allocation, frame wait,
-and pixel handoff stages, and marks output readiness separately from subsequent
-recent-history persistence. It is completely silent by default.
+The trace also times the KWin active-output lookup, the ScreenShot2 capture and window
+discovery, and marks output readiness separately from subsequent recent-history
+persistence. It is completely silent by default. Qt sends its log to the systemd journal
+when stderr is not a terminal; set `QT_FORCE_STDERR_LOGGING=1` to see it inline.
 
-`.github/workflows/test.yml` runs `bin/build` and `bin/test` in an Arch Linux container on every push and pull request, with the dependencies read from omarchy-pkgs' PKGBUILD. A `v*` tag runs `.github/workflows/release.yml`, which attaches a staged Linux build to the GitHub release.
+The tests never touch the live session: KWin requests go to a test stand-in
+(`OMASNAP_TEST_KWIN`), and the suite installs one that refuses everything by default.
+Two checks depend on the machine rather than the code: the chrome font check needs
+fontconfig's `monospace` to resolve to a font Qt reports as fixed-pitch, and one save
+check compares the PNG size to Qt's own encoder (see
+[docs/kde-port.md](docs/kde-port.md)).
+
+The GitHub workflows under `.github/workflows/` are still upstream's (they read
+omarchy-pkgs' PKGBUILD) and have not been adapted to this fork.
 
 ## Acknowledgements
 
@@ -646,14 +680,15 @@ The capture and annotation workflow is inspired by three excellent screenshot to
   approachable annotation toolbar.
 
 Thanks to their authors and contributors for establishing the interaction patterns that made
-this project possible. Omasnap is an independent implementation and is not
-affiliated with those projects.
+this project possible. Omasnap, and this fork, are independent implementations and are
+not affiliated with those projects.
 
 ## Project history
 
-This standalone repository was extracted with `git filter-repo` from the original Omarchy
-system-customization repository. The former `omasnap/` directory was promoted to
-the repository root while retaining its relevant commit history.
+Cachysnap is forked from [Omasnap](https://github.com/tobi/omasnap) (remote
+`upstream`), which was itself extracted with `git filter-repo` from the original
+Omarchy system-customization repository. KDE changes are kept to the
+compositor-facing code so upstream's editor, stitching and pin fixes keep merging.
 
 The bundled Neucha, JetBrains Mono, and Inter Display fonts are distributed
 under the SIL Open Font License. Their provenance and hashes are recorded in
