@@ -1,7 +1,7 @@
-/** @fileoverview Declares native Wayland capture smoke checks. */
+/** @fileoverview Declares KWin monitor and capture smoke checks. */
 #pragma once
 
 #include <QString>
 
-/** Checks Wayland cleanup, monitor geometry, and buffer orientation. */
+/** Checks focused-monitor discovery, window discovery, and capture errors. */
 [[nodiscard]] bool runTransformSmoke(QString &error);

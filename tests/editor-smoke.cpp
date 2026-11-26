@@ -6576,8 +6576,8 @@ bool runNotificationArgvCheck(QString &error) {
   const QString &url = saved.at(exec + 2);
   if (program.isEmpty() || program.contains(QStringLiteral("'")) ||
       program.contains(QStringLiteral(" ")) ||
-      !program.endsWith(QStringLiteral("omasnap"))) {
-    error = QStringLiteral("click program is not a bare omasnap path: %1")
+      !program.endsWith(QStringLiteral("cachysnap"))) {
+    error = QStringLiteral("click program is not a bare cachysnap path: %1")
                 .arg(program);
     return false;
   }
@@ -6615,7 +6615,7 @@ bool runNotificationArgvCheck(QString &error) {
       toast.at(open - 1) != QStringLiteral("--action") ||
       toast.at(open + 1) != QStringLiteral("xdg-open") ||
       toast.at(edit - 1) != QStringLiteral("--action") ||
-      !toast.at(edit + 1).endsWith(QStringLiteral("omasnap")) ||
+      !toast.at(edit + 1).endsWith(QStringLiteral("cachysnap")) ||
       toast.at(toast.indexOf(QStringLiteral("--image")) + 1) != shotPath ||
       toast.at(toast.size() - 2) != QStringLiteral("--with") ||
       toast.last() != shotPath ||

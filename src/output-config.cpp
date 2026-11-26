@@ -100,5 +100,5 @@ bool loadEditorWindowBackdropOpaque(const QString &filePath) {
 
 QString defaultConfigPath() {
   return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
-         QStringLiteral("/omasnap/omasnap.conf");
+         QStringLiteral("/cachysnap/cachysnap.conf");
 }

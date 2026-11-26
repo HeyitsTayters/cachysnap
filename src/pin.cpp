@@ -1345,7 +1345,7 @@ protected:
                                    QStringLiteral("--pin-document"), document->path(),
                                    QStringLiteral("--handoff-monitor"), monitor};
       if (!QProcess::startDetached(program, arguments))
-        return {QStringLiteral("Could not start omasnap"), {}, document};
+        return {QStringLiteral("Could not start cachysnap"), {}, document};
       return {{}, {}, document};
     }, {});
   }
@@ -1748,13 +1748,13 @@ int runPinnedCapture(const QString &path, PinLifetime lifetime) {
       image.load(path);
   }
   if (image.isNull()) {
-    qWarning("omasnap: could not load pinned image %s", qUtf8Printable(path));
+    qWarning("cachysnap: could not load pinned image %s", qUtf8Printable(path));
     return 1;
   }
 
   PinWindow window(std::move(image), path, pinFrameSize({}), lifetime);
   if (!window.hasPinLock()) {
-    qWarning("omasnap: could not lock pinned image %s", qUtf8Printable(path));
+    qWarning("cachysnap: could not lock pinned image %s", qUtf8Printable(path));
     return 1;
   }
   auto *settle = new QTimer(&window);
@@ -1821,7 +1821,7 @@ int runPinnedCapture(const QString &path, PinLifetime lifetime) {
     }
     monitor->deleteLater();
     if (screen->isEmpty()) {
-      qWarning("omasnap: could not determine the pin monitor after retries");
+      qWarning("cachysnap: could not determine the pin monitor after retries");
       settle->deleteLater();
       watcher->deleteLater();
       return;
@@ -1853,7 +1853,7 @@ int runPinnedCapture(const QString &path, PinLifetime lifetime) {
           rules->setFuture(QtConcurrent::run(&pinPool(), applyRules));
         });
       } else {
-        qWarning("omasnap: could not configure floating pin window");
+        qWarning("cachysnap: could not configure floating pin window");
         QApplication::exit(1);
       }
       return;

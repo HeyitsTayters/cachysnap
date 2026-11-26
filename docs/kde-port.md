@@ -60,3 +60,41 @@ executable path matches that desktop file's `Exec`. So:
 
 Keep upstream's principles from `AGENTS.md`: main thread never blocks,
 every operation undoable, minimal config, speed first.
+
+## Status (2026-11-25)
+
+Done (steps 1–3):
+- Renamed: binary `cachysnap`, `cachysnap.desktop` (generated from
+  `cachysnap.desktop.in` with an absolute `Exec` and the ScreenShot2
+  restricted-interface key), icon, app/desktop name, CLI help, runtime dir
+  `/run/user/<UID>/cachysnap`, config `~/.config/cachysnap/cachysnap.conf`.
+  Internal identifiers (`OMASNAP_*` env vars and CMake names, `omasnap_core`,
+  `omasnap_tests`, PNG metadata key) are deliberately unchanged to keep
+  upstream merges small.
+- Capture: `src/kwin-screenshot.cpp` replaces `surface-capture.cpp`
+  (ScreenShot2 `CaptureScreen`, native resolution, no cursor). Same public API
+  (`captureOutputSurface`, `OutputCapture`), so scroll capture runs on it
+  unchanged. ~14 ms for a 3440×1440 output. The `ext-image-copy-capture`
+  protocols and the `wayland-protocols` build dependency are gone; Qt6::DBus
+  is added.
+  Gotcha: `QDBusPendingCall` keeps the sent message, so our process holds a
+  dup of the pipe's write end and the pipe never hits EOF — read until the
+  reply's `stride * height` bytes instead.
+- Focused monitor: `activeOutputName()` + the matching `QScreen` (main thread
+  only); the scale is then measured from the captured image.
+- Windows: `src/kwin-windows.cpp` loads a one-shot KWin script that posts
+  `workspace.stackingOrder` back over a private D-Bus connection.
+- Test seams: `OMASNAP_TEST_OUTPUT` (active output; may be set empty, the
+  offscreen screen has no name), `OMASNAP_TEST_WINDOWS` (window JSON),
+  existing `OMASNAP_TEST_CAPTURE`.
+- Verify capture with an install: `cmake -S . -B build
+  -DCMAKE_INSTALL_PREFIX=$HOME/.local && cmake --install build &&
+  kbuildsycoca6`, then run `~/.local/bin/cachysnap`.
+
+Known on this machine, unrelated to the port: `runChromeFontCheck` fails
+because Qt 6.12 reports fontconfig's `monospace` (Noto Sans Mono) as not
+fixed-pitch, and the save test's "≤1.5× Qt's PNG size" bound is exceeded
+(59.6 KB vs 38.6 KB). With those two bypassed locally, the whole suite passes.
+
+Next: step 4 — pins/preview still call `hyprctl` (placement fails) and
+notifications still call `omarchy-notification-send`.

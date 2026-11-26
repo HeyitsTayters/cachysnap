@@ -2,7 +2,7 @@
  *  a chosen region, lets the user scroll the page beneath it, grabs a frame
  *  per scroll step through the live output-capture session, and stitches them
  *  into one tall image with the pure stitcher. Ties together the keyboard-
- *  interactivity zone, ext-image-copy-capture output capture, and stitch.hpp.
+ *  interactivity zone, KWin ScreenShot2 output capture, and stitch.hpp.
  *  The capture loop (grab → crop → classify → accumulate) runs on a worker
  *  thread so the overlay stays responsive. In manual mode small movements
  *  are held as a replaceable pending frame until they grow

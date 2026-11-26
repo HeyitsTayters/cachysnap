@@ -168,10 +168,9 @@ enum class AnnotationLayer { Redaction, Default };
 [[nodiscard]] QFont annotationTextFont(qreal size,
                                        TextFont textFont = TextFont::Neucha);
 /**
- * Discovers the focused monitor (name, geometry, scale). Fast: only one
- * `hyprctl monitors` call. Safe to call on the main thread to position the
- * overlay after the pixel capture has already produced a frozen frame.
- * `timeoutMs` bounds a stalled hyprctl.
+ * Discovers the focused monitor (name, geometry, scale): KWin's active output
+ * name over D-Bus, then that QScreen's logical geometry. Main thread only
+ * (it reads QScreen). `timeoutMs` bounds a stalled KWin.
  */
 [[nodiscard]] bool probeFocusedMonitor(MonitorInfo &monitor, QString &error,
                                        int timeoutMs = 10000);
@@ -229,7 +228,16 @@ inline constexpr qreal kMinimumTextWrapWidth = 48.0;
 captureCanvasRect(const QSizeF &sourceFrameSize,
                   const QVector<Annotation> &annotations,
                   CanvasBoundaryMode boundaryMode = CanvasBoundaryMode::Framed);
-/** Captures the named output through ext-image-copy-capture. */
+/** KWin's active (focused) output name, e.g. "DP-3", over D-Bus.
+ *  `OMASNAP_TEST_OUTPUT` stands in for it in tests. */
+[[nodiscard]] bool kwinActiveOutputName(QString &name, QString &error,
+                                        int timeoutMs = 10000);
+/** Captures the named output upright, at native resolution and without the
+ *  cursor, through KWin's restricted ScreenShot2 interface. `scale` is the
+ *  output scale KWin reports, or 0 when it reports none. Safe on any thread. */
+[[nodiscard]] bool captureKWinScreen(const QString &outputName, QImage &image,
+                                     qreal &scale, QString &error,
+                                     int timeoutMs = 5000);
 /** A live native capture session for one output (`MonitorInfo::name`, e.g.
  *  "DP-3") over its own Wayland connection: open once, then grab frames
  *  repeatedly into the same buffer: a scroll capture takes many per second
@@ -284,9 +292,6 @@ private:
  *  exports, its PNG metadata. Untagged images use their pixel dimensions. */
 void describeFileCapture(CaptureData &capture, QImage image,
                          const OperationLog &log);
-/** Returns an upright image for captured Wayland buffer contents. */
-[[nodiscard]] QImage normalizeWaylandCapture(const QImage &image,
-                                             std::uint32_t transform);
 /** `customBackdrop` is the image drawn for `BackgroundStyle::Custom`; unused
  *  (and safe to omit) for every other style. */
 [[nodiscard]] QImage renderCapture(const CaptureData &capture,

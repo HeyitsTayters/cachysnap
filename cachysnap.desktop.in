@@ -1,10 +1,15 @@
 [Desktop Entry]
 Type=Application
-Name=Screenshot
+Name=Cachysnap
+GenericName=Screenshot
 Comment=Capture and annotate a screenshot
-Exec=omasnap %f
-Icon=omasnap
+Exec=@CACHYSNAP_EXEC@ %f
+Icon=cachysnap
 Terminal=false
 Categories=Graphics;
 MimeType=image/png;image/jpeg;image/pjpeg;image/gif;image/bmp;image/x-bmp;image/vnd.microsoft.icon;image/x-icon;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/x-portable-anymap;image/x-xpixmap;image/x-xbitmap;
 StartupNotify=false
+NoDisplay=false
+# KWin only answers org.kde.KWin.ScreenShot2 for a binary whose installed
+# desktop file names it here and whose Exec resolves to that binary.
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2

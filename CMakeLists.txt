@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(omasnap LANGUAGES C CXX)
+project(cachysnap LANGUAGES C CXX)
 
 # The release tag is the version: git describe in a checkout, or the directory
 # name of a GitHub release tarball (omasnap-1.26.0). Pass -DOMASNAP_VERSION to
@@ -29,17 +29,16 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(PkgConfig REQUIRED)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Concurrent Core Gui Test Widgets)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Concurrent Core DBus Gui Test Widgets)
 find_package(LayerShellQt REQUIRED)
 pkg_check_modules(WaylandClient REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(Libdeflate REQUIRED IMPORTED_TARGET libdeflate)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
+# Output capture goes through KWin's ScreenShot2 D-Bus interface
+# (src/kwin-screenshot.cpp), so only the vendored scroll-injection protocol
+# is generated.
 set(PROTOCOL_XMLS
-  # ext-image-capture-source references this interface even for output-only use.
-  /usr/share/wayland-protocols/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml
-  /usr/share/wayland-protocols/staging/ext-image-capture-source/ext-image-capture-source-v1.xml
-  /usr/share/wayland-protocols/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml
   ${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-virtual-pointer-unstable-v1.xml
 )
 set(PROTOCOL_SOURCES)
@@ -111,6 +110,7 @@ target_compile_options(omasnap_core PUBLIC -Wall -Wextra -Wpedantic)
 target_link_libraries(omasnap_core PUBLIC
   Qt6::Concurrent
   Qt6::Core
+  Qt6::DBus
   Qt6::Gui
   Qt6::Widgets
   LayerShellQt::Interface
@@ -118,10 +118,10 @@ target_link_libraries(omasnap_core PUBLIC
   PkgConfig::Libdeflate
 )
 
-qt_add_executable(omasnap src/main.cpp)
-target_compile_definitions(omasnap PRIVATE OMASNAP_VERSION="${OMASNAP_VERSION}")
-target_link_libraries(omasnap PRIVATE omasnap_core)
-target_precompile_headers(omasnap REUSE_FROM omasnap_core)
+qt_add_executable(cachysnap src/main.cpp)
+target_compile_definitions(cachysnap PRIVATE OMASNAP_VERSION="${OMASNAP_VERSION}")
+target_link_libraries(cachysnap PRIVATE omasnap_core)
+target_precompile_headers(cachysnap REUSE_FROM omasnap_core)
 
 enable_testing()
 file(GLOB omasnap_test_sources CONFIGURE_DEPENDS tests/*.cpp tests/*.hpp)
@@ -147,19 +147,23 @@ endif()
 add_executable(stitch-replay src/stitch-replay.cpp)
 target_link_libraries(stitch-replay PRIVATE omasnap_core)
 
-install(TARGETS omasnap
+install(TARGETS cachysnap
   RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
 install(FILES assets/OFL.txt
-  DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/omasnap"
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/cachysnap"
   RENAME Neucha-OFL.txt
 )
-install(FILES assets/JetBrainsMono-OFL.txt assets/Inter-OFL.txt assets/Lucide-ISC.txt
-  DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/omasnap"
+install(FILES assets/JetBrainsMono-OFL.txt assets/Inter-OFL.txt assets/Lucide-ISC.txt LICENSE
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/cachysnap"
 )
-install(FILES omasnap.desktop
+# KWin matches the caller's executable against this Exec before it allows
+# ScreenShot2, so it names the installed binary by absolute path.
+set(CACHYSNAP_EXEC "${CMAKE_INSTALL_FULL_BINDIR}/cachysnap")
+configure_file(cachysnap.desktop.in "${CMAKE_CURRENT_BINARY_DIR}/cachysnap.desktop" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cachysnap.desktop"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
 )
-install(FILES omasnap.svg
+install(FILES cachysnap.svg
   DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
 )

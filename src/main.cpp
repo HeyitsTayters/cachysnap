@@ -128,7 +128,7 @@ QByteArray hyprctlOutput(const QStringList &arguments) {
 
 int main(int argc, char **argv) {
   startupTimingMark("entered main");
-  QCoreApplication::setApplicationName(QStringLiteral("omasnap"));
+  QCoreApplication::setApplicationName(QStringLiteral("cachysnap"));
   QCoreApplication::setApplicationVersion(QString::fromLatin1(OMASNAP_VERSION));
   QCoreApplication::setOrganizationName(QStringLiteral("Omarchy"));
   // Resolve editor presentation before Qt consumes its own command-line flags.
@@ -153,7 +153,7 @@ int main(int argc, char **argv) {
   // from the theme. `-platformtheme gtk3` on the command line still
   // overrides this for debugging.
   qputenv("QT_QPA_PLATFORMTHEME", "generic");
-  QGuiApplication::setDesktopFileName(QStringLiteral("omasnap"));
+  QGuiApplication::setDesktopFileName(QStringLiteral("cachysnap"));
   QApplication application(argc, argv);
   startupTimingMark("QApplication constructed");
   // With the external desktop theme bypassed, Qt's default font would be
@@ -301,7 +301,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   QLockFile instanceLock(
-      QDir(runtime).filePath(QStringLiteral("omasnap.instance")));
+      QDir(runtime).filePath(QStringLiteral("cachysnap.instance")));
   // Every capture, quick output included, dismisses a running overlay instead
   // of starting a second one: a late capture would otherwise photograph that overlay.
   // Editing an image always takes over so the requested editor can open.
@@ -310,7 +310,7 @@ int main(int argc, char **argv) {
                                  : InstanceMode::Capture);
   startupTimingMark("instance lock acquired");
   if (lockResult.signalledPid != 0)
-    qInfo().noquote() << QStringLiteral("Asked the running omasnap (pid %1) to "
+    qInfo().noquote() << QStringLiteral("Asked the running cachysnap (pid %1) to "
                                         "quit")
                              .arg(lockResult.signalledPid);
   if (!lockResult.proceed) {
@@ -392,8 +392,8 @@ int main(int argc, char **argv) {
   startupTimingMark(editingImage ? "input image prepared"
                                  : "focused monitor probed");
 
-  // Grab the output before the layer exists. ext-image-copy-capture waits for
-  // a composited frame, so mapping the dim overlay first photographs the veil.
+  // Grab the output before the layer exists. KWin's ScreenShot2 photographs
+  // the composited output, so mapping the dim overlay first captures the veil.
   const bool instantFullscreenOutput =
       !editingImage && captureMode == CaptureEditor::CaptureMode::Fullscreen &&
       quickOutputMode != QuickOutputMode::None &&
@@ -566,7 +566,7 @@ int main(int argc, char **argv) {
     qCritical() << "Could not create capture overlay layer";
     return 1;
   }
-  layerWindow->setScope(QStringLiteral("omasnap"));
+  layerWindow->setScope(QStringLiteral("cachysnap"));
   layerWindow->setScreen(targetScreen);
   layerWindow->setLayer(LayerShellQt::Window::LayerOverlay);
   LayerShellQt::Window::Anchors anchors;

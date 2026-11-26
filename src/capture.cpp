@@ -9,6 +9,7 @@
 #include "stroke-smoothing.hpp"
 #include "output-config.hpp"
 #include "startup-timing.hpp"
+#include "kwin-windows.hpp"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -18,6 +19,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QGuiApplication>
 #include <QHash>
 #include <QImageReader>
 #include <QJsonArray>
@@ -32,6 +34,7 @@
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QSaveFile>
 #include <QScopeGuard>
 #include <QStandardPaths>
@@ -45,6 +48,7 @@
 #include <cerrno>
 #include <cmath>
 #include <fcntl.h>
+#include <future>
 #include <numbers>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -308,9 +312,9 @@ QString secureRuntimeDirectory() {
       QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
   if (runtime.isEmpty()) {
     runtime = QDir(QDir::tempPath())
-                  .filePath(QStringLiteral("omasnap-%1").arg(::getuid()));
+                  .filePath(QStringLiteral("cachysnap-%1").arg(::getuid()));
   } else {
-    runtime = QDir(runtime).filePath(QStringLiteral("omasnap"));
+    runtime = QDir(runtime).filePath(QStringLiteral("cachysnap"));
   }
   return ensurePrivateDirectory(runtime) ? QDir::cleanPath(runtime) : QString();
 }
@@ -458,47 +462,6 @@ QString screenshotTargetPath(QString &error, const QString &appSlug) {
   return path;
 }
 
-bool parseMonitor(const QByteArray &json, MonitorInfo &monitor,
-                  QString &error) {
-  QJsonParseError parseError;
-  const QJsonDocument document = QJsonDocument::fromJson(json, &parseError);
-  if (parseError.error != QJsonParseError::NoError || !document.isArray()) {
-    error = QStringLiteral("Could not parse Hyprland monitors: %1")
-                .arg(parseError.errorString());
-    return false;
-  }
-
-  for (const QJsonValue value : document.array()) {
-    const QJsonObject object = value.toObject();
-    if (!object.value(QStringLiteral("focused")).toBool())
-      continue;
-
-    const qreal scale = object.value(QStringLiteral("scale")).toDouble(1.0);
-    const int rawWidth = object.value(QStringLiteral("width")).toInt();
-    const int rawHeight = object.value(QStringLiteral("height")).toInt();
-    const int transform = object.value(QStringLiteral("transform")).toInt();
-    int logicalWidth = qRound(rawWidth / std::max<qreal>(scale, 0.01));
-    int logicalHeight = qRound(rawHeight / std::max<qreal>(scale, 0.01));
-    if (transform == 1 || transform == 3 || transform == 5 || transform == 7)
-      std::swap(logicalWidth, logicalHeight);
-
-    monitor.name = object.value(QStringLiteral("name")).toString();
-    monitor.geometry = {object.value(QStringLiteral("x")).toInt(),
-                        object.value(QStringLiteral("y")).toInt(), logicalWidth,
-                        logicalHeight};
-    monitor.pixelSize = {rawWidth, rawHeight};
-    monitor.scale = scale;
-    monitor.workspaceId = object.value(QStringLiteral("activeWorkspace"))
-                              .toObject()
-                              .value(QStringLiteral("id"))
-                              .toInt();
-    return !monitor.name.isEmpty() && logicalWidth > 0 && logicalHeight > 0;
-  }
-
-  error = QStringLiteral("Hyprland did not report a focused monitor");
-  return false;
-}
-
 QVector<WindowTarget> parseWindows(const QByteArray &json,
                                    const MonitorInfo &monitor) {
   QVector<WindowTarget> result;
@@ -507,13 +470,8 @@ QVector<WindowTarget> parseWindows(const QByteArray &json,
     return result;
 
   for (const QJsonValue value : document.array()) {
+    // The KWin script already keeps only this desktop's visible windows.
     const QJsonObject object = value.toObject();
-    if (object.value(QStringLiteral("workspace"))
-            .toObject()
-            .value(QStringLiteral("id"))
-            .toInt() != monitor.workspaceId)
-      continue;
-
     const QJsonArray at = object.value(QStringLiteral("at")).toArray();
     const QJsonArray size = object.value(QStringLiteral("size")).toArray();
     if (at.size() < 2 || size.size() < 2)
@@ -1368,18 +1326,27 @@ void paintCaptureImageShadow(QPainter &painter, const QRectF &imageRect,
 }
 
 bool probeFocusedMonitor(MonitorInfo &monitor, QString &error, int timeoutMs) {
-  StartupTimingScope timing("hyprctl monitors + parse");
-  const ProcessResult monitors =
-      runProcess(QStringLiteral("hyprctl"),
-                 {QStringLiteral("monitors"), QStringLiteral("-j")}, {},
-                 timeoutMs);
-  if (!monitors.finished || monitors.exitCode != 0 ||
-      !parseMonitor(monitors.output, monitor, error)) {
-    if (error.isEmpty())
-      error = QString::fromUtf8(monitors.error).trimmed();
+  StartupTimingScope timing("KWin active output + QScreen");
+  QString name;
+  if (!kwinActiveOutputName(name, error, timeoutMs))
+    return false;
+  const QList<QScreen *> screens = QGuiApplication::screens();
+  const auto match = std::ranges::find_if(
+      screens, [&name](const QScreen *screen) { return screen->name() == name; });
+  if (match == screens.end()) {
+    error = QStringLiteral("KWin's active output %1 is not among Qt's screens")
+                .arg(name);
     return false;
   }
-  return true;
+  const QScreen *screen = *match;
+  monitor.name = name;
+  monitor.geometry = screen->geometry();
+  // A first guess: QScreen rounds fractional scales up, so the capture
+  // replaces this with KWin's own figure.
+  monitor.scale = screen->devicePixelRatio();
+  monitor.pixelSize = (QSizeF(monitor.geometry.size()) * monitor.scale).toSize();
+  monitor.workspaceId = 0;
+  return !monitor.geometry.isEmpty();
 }
 
 bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
@@ -1393,21 +1360,12 @@ bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
     return false;
   }
 
-  // Window discovery is independent of the screen grab, so let the hyprctl
-  // round trip overlap the in-process output capture.
-  QProcess clients;
-  const auto reapClients = qScopeGuard([&clients] {
-    if (clients.state() != QProcess::NotRunning) {
-      clients.kill();
-      clients.waitForFinished(1000);
-    }
-  });
+  // Window discovery is independent of the screen grab, so let the KWin
+  // script round trip overlap the screenshot.
+  std::future<QByteArray> windows;
   if (includeWindows) {
-    clients.setProcessChannelMode(QProcess::SeparateChannels);
-    clients.start(QStringLiteral("hyprctl"),
-                  {QStringLiteral("clients"), QStringLiteral("-j")});
-    clients.closeWriteChannel();
-    startupTimingMark("hyprctl clients launched");
+    windows = std::async(std::launch::async, [] { return discoverKWinWindowsJson(); });
+    startupTimingMark("KWin window script launched");
   }
 
   const QString testCapture = qEnvironmentVariable("OMASNAP_TEST_CAPTURE");
@@ -1418,25 +1376,30 @@ bool captureMonitorPixels(const MonitorInfo &monitor, CaptureData &capture,
                   .arg(testCapture);
       return false;
     }
-  } else if (!captureOutputSurface(monitor, capture.source, error)) {
-    if (!error.startsWith(QStringLiteral("Screen capture failed:")))
-      error = QStringLiteral("Screen capture failed: %1").arg(error);
-    return false;
+  } else {
+    qreal reportedScale = 0.0;
+    if (!captureKWinScreen(monitor.name, capture.source, reportedScale, error)) {
+      if (!error.startsWith(QStringLiteral("Screen capture failed:")))
+        error = QStringLiteral("Screen capture failed: %1").arg(error);
+      return false;
+    }
+    // Native pixels over logical size is the scale that matters for
+    // rendering; KWin's reported scale only breaks a rounding tie.
+    const qreal measured =
+        capture.source.width() / static_cast<qreal>(geometry.width());
+    capture.monitor.scale =
+        reportedScale > 0.0 && std::abs(reportedScale - measured) < 0.01
+            ? reportedScale
+            : measured;
+    capture.monitor.pixelSize = capture.source.size();
   }
   startupTimingMark("output pixels available");
 
   capture.previewSize = geometry.size();
 
   if (includeWindows) {
-    if (!clients.waitForFinished(10000)) {
-      clients.kill();
-      clients.waitForFinished(1000);
-    } else if (clients.exitStatus() == QProcess::NormalExit &&
-               clients.exitCode() == 0) {
-      capture.windows =
-          parseWindows(clients.readAllStandardOutput(), capture.monitor);
-    }
-    startupTimingMark("hyprctl clients collected");
+    capture.windows = parseWindows(windows.get(), capture.monitor);
+    startupTimingMark("KWin windows collected");
   }
   return true;
 }
@@ -2823,16 +2786,16 @@ QStringList captureNotificationArguments(
     return toast && text ? text(english) : english;
   };
   QStringList arguments{QStringLiteral("-g"), QStringLiteral(""),
-                        QStringLiteral("--app-name"), QStringLiteral("omasnap"),
+                        QStringLiteral("--app-name"), QStringLiteral("cachysnap"),
                         QStringLiteral("-t"),
                         toast ? QStringLiteral("7000") : QStringLiteral("4500"),
                         word(message)};
   if (imagePath.isEmpty())
     return arguments;
   QString omasnap = QDir(QCoreApplication::applicationDirPath())
-                        .filePath(QStringLiteral("omasnap"));
+                        .filePath(QStringLiteral("cachysnap"));
   if (!QFileInfo::exists(omasnap))
-    omasnap = QStringLiteral("omasnap");
+    omasnap = QStringLiteral("cachysnap");
   if (!toast) {
     // --exec consumes the rest of the command line as the click command's
     // argv, which omarchy-notification-send runs without shell parsing. It
