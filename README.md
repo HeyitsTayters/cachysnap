@@ -167,13 +167,16 @@ run that copy (`~/.local/bin/cachysnap`), not `build/cachysnap`.
 ### Global shortcuts
 
 The desktop entry declares **Print** and **Meta+Shift+S** as default global
-shortcuts, the same way Spectacle does, and adds **Capture Region**,
-**Capture Window**, **Capture Current Monitor** and **Capture Scrolling Region**
-actions without default keys. KDE gives each key to one application only, so
-while Spectacle holds Print and Meta+Shift+S (its default), Cachysnap's
-defaults stay unassigned. Move them in **System Settings → Keyboard →
-Shortcuts**: clear them from *Spectacle → Launch Spectacle*, then assign them
-to *Cachysnap*. Bind the capture actions there too if you want them. A newly
+shortcuts for **Capture and Annotate** (`cachysnap --editor overlay`), the same
+way Spectacle declares its own: select a region, window or monitor and the
+annotation editor opens on it straight away; Enter copies and saves. It also adds
+**Capture Region**, **Capture Window**, **Capture Current Monitor** and
+**Capture Scrolling Region** actions without default keys; those, and launching
+Cachysnap itself, show the corner preview instead. KDE gives each key to one
+application only, so while Spectacle holds Print and Meta+Shift+S (its
+default), Cachysnap's defaults stay unassigned. Move them in **System
+Settings → Keyboard → Shortcuts**: clear them from *Spectacle → Launch
+Spectacle*, then assign them to *Cachysnap → Capture and Annotate*. Bind the capture actions there too if you want them. A newly
 installed Cachysnap appears in that list after logging out and back in.
 
 ### Auto-scroll and `/dev/uinput`

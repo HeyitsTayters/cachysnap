@@ -12,11 +12,17 @@ StartupNotify=false
 # KWin only answers org.kde.KWin.ScreenShot2 for a binary whose installed
 # desktop file names it here and whose Exec resolves to that binary.
 X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
-# Default global shortcuts, registered through share/kglobalaccel like
-# Spectacle's. kglobalaccel gives a key to one component only, so these
+# Global shortcuts are registered through share/kglobalaccel like
+# Spectacle's; the defaults sit on the Annotate action below.
+Actions=Annotate;Region;Window;Fullscreen;Scroll;
+
+# Capture, then open the annotation editor on it instead of the corner
+# preview. kglobalaccel gives a key to one component only, so these defaults
 # stay unassigned while another app (Spectacle) holds them.
+[Desktop Action Annotate]
+Name=Capture and Annotate
+Exec=@CACHYSNAP_EXEC@ --editor overlay
 X-KDE-Shortcuts=Print,Meta+Shift+S
-Actions=Region;Window;Fullscreen;Scroll;
 
 [Desktop Action Region]
 Name=Capture Region
