@@ -133,13 +133,17 @@ Runtime commands used by the application:
 
 ### Package (Arch / CachyOS)
 
-`packaging/arch/PKGBUILD` builds a `cachysnap-git` package from the committed
-state of this checkout:
+`packaging/arch/PKGBUILD` builds a `cachysnap-git` package from `main` on
+[GitHub](https://github.com/HeyitsTayters/cachysnap):
 
 ```bash
 cd packaging/arch
 makepkg -si
 ```
+
+To package your checkout's committed HEAD instead, including commits not yet
+pushed, set `CACHYSNAP_SOURCE="git+file://$(git rev-parse --show-toplevel)"`
+for `makepkg`.
 
 It installs the binary, the desktop entry (with the ScreenShot2 grant), the
 default global shortcuts, the icon, and the licenses.

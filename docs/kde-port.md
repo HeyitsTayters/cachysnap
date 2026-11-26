@@ -147,9 +147,10 @@ and the wayland-scanner/wayland-client build dependencies are gone.
   frame).
 
 Step 6 (done, 2026-11-25):
-- `packaging/arch/PKGBUILD` (`cachysnap-git`) builds the committed HEAD of
-  this checkout (`git+file://`); `cd packaging/arch && makepkg -si`. Swap
-  `source=` for a git URL once the fork has a remote. No `check()`: see the
+- `packaging/arch/PKGBUILD` (`cachysnap-git`) builds `main` from
+  github.com/HeyitsTayters/cachysnap (`CACHYSNAP_SOURCE` overrides it, e.g.
+  `git+file://` for this checkout); `cd packaging/arch && makepkg -si`. No
+  `check()`: see the
   machine-dependent smoke checks above.
 - Global shortcuts the KDE way: the desktop file carries
   `X-KDE-Shortcuts=Print,Meta+Shift+S` plus Region/Window/Fullscreen/Scroll

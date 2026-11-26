@@ -1,12 +1,13 @@
-# Builds Cachysnap from the committed HEAD of this checkout:
+# Builds Cachysnap from main on GitHub:
 #   cd packaging/arch && makepkg -si
-# Point source= at a git URL to build from a remote instead.
+# To build this checkout's committed HEAD instead (unpushed commits included):
+#   CACHYSNAP_SOURCE="git+file://$(git rev-parse --show-toplevel)" makepkg -si
 pkgname=cachysnap-git
 pkgver=0
 pkgrel=1
 pkgdesc='Fast screenshot and annotation overlay for KDE Plasma (KWin Wayland), a fork of Omasnap'
 arch=(x86_64)
-url='https://github.com/tobi/omasnap'
+url='https://github.com/HeyitsTayters/cachysnap'
 license=(MIT)
 depends=(
   gcc-libs glibc
@@ -27,7 +28,7 @@ optdepends=(
 provides=(cachysnap)
 conflicts=(cachysnap)
 install=cachysnap.install
-source=("cachysnap::git+file://$(realpath "$startdir/../..")")
+source=("cachysnap::${CACHYSNAP_SOURCE:-git+https://github.com/HeyitsTayters/cachysnap.git}")
 sha256sums=(SKIP)
 
 pkgver() {
