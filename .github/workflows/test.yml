@@ -29,7 +29,7 @@ jobs:
         run: |
           source packaging/arch/PKGBUILD
           deps=()
-          for dep in "${depends[@]}" "${makedepends[@]}"; do
+          for dep in "${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}"; do
             dep="${dep%%[<>=]*}"
             [[ "$dep" == kwin ]] || deps+=("$dep")
           done

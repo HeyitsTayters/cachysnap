@@ -21,6 +21,8 @@ depends=(
   xdg-utils         # xdg-open for a notification's Open
 )
 makedepends=(cmake git)
+# The test suite's OCR check (bin/test, CI); makepkg skips these, having no check().
+checkdepends=(tesseract tesseract-data-eng)
 optdepends=(
   'tesseract: copy text from a screenshot (OCR)'
   'tesseract-data-eng: English OCR data'
