@@ -168,8 +168,9 @@ run that copy (`~/.local/bin/cachysnap`), not `build/cachysnap`.
 
 The desktop entry declares **Print** and **Meta+Shift+S** as default global
 shortcuts for **Capture and Annotate** (`cachysnap --editor overlay`), the same
-way Spectacle declares its own: select a region, window or monitor and the
-annotation editor opens on it straight away; Enter copies and saves. It also adds
+way Spectacle declares its own: select a region, window or monitor and it is
+copied to the clipboard at once, with the annotation editor open on it; Enter
+copies the annotated result over it and saves. It also adds
 **Capture Region**, **Capture Window**, **Capture Current Monitor** and
 **Capture Scrolling Region** actions without default keys; those, and launching
 Cachysnap itself, show the corner preview instead. KDE gives each key to one
@@ -240,6 +241,9 @@ previews and pins are ordinary windows and remain visible in later
 screen captures; close or move them aside when they cover the next capture area.
 
 For annotation before any output, add `--editor overlay` or `--editor window`.
+Cachysnap still copies the plain capture to the clipboard the moment it is selected
+(upstream Omasnap waits for Copy); Copy or Save from the editor then replaces it with
+the annotated image.
 You can also press `E` (edit) or `A` (annotate) in the capture picker to keep
 the annotator open after the capture. Press either key again to turn it off.
 The editor then controls whether the result is copied, saved, or both.

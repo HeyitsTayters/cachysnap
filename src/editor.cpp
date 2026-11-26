@@ -3590,6 +3590,24 @@ void CaptureEditor::enterSelectedCapture(QString editStatus) {
     enterExport();
     return;
   }
+  // Cachysnap: a fresh capture lands on the clipboard as soon as it is
+  // selected, even when it opens in the editor; Copy or Enter later replaces
+  // it with the annotated image. It runs through clipboardCopyWatcher_,
+  // which every later clipboard write waits for, so it can never land on top
+  // of them, and teardown drains it.
+  if (!clipboardCopyBusy_ && !selection_.isEmpty() && !capture_.source.isNull()) {
+    clipboardCopyBusy_ = true;
+    const CaptureData captureCopy = capture_;
+    const QRectF selection = selection_;
+    clipboardCopyWatcher_.setFuture(QtConcurrent::run([captureCopy, selection] {
+      const QImage image =
+          renderCapture(captureCopy, selection, {}, BackgroundStyle::None);
+      QString error;
+      if (image.isNull() || !copyImageToClipboard(image, error))
+        qWarning().noquote() << QStringLiteral("Could not copy the capture: %1")
+                                    .arg(error);
+    }));
+  }
   enterEdit(std::move(editStatus));
 }
 

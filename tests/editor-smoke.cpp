@@ -2616,6 +2616,30 @@ bool runPostCaptureChecks(QString &error, bool autosave) {
         config.write("[output]\nautosave = false\n") < 0)
       return false;
   }
+  // A fresh capture that opens in the editor (--editor) is on the clipboard
+  // as soon as it is selected, before any Copy: the plain native-pixel crop.
+  {
+    QFile::remove(clipboard);
+    CaptureEditor editor(capture, Mode::Region, QuickOutputMode::None);
+    editor.resize(800, 600);
+    editor.show();
+    QTest::mousePress(&editor, Qt::LeftButton, Qt::NoModifier, {100, 100});
+    QTest::mouseMove(&editor, {400, 300});
+    QTest::mouseRelease(&editor, Qt::LeftButton, Qt::NoModifier, {400, 300});
+    const bool copied = QTest::qWaitFor([&] {
+      return !QImage(clipboard).isNull();
+    }, 5000);
+    const QImage early(clipboard);
+    if (!copied || early.size() != QSize(600, 400) ||
+        early.pixelColor(300, 200) != QColor(QStringLiteral("#345678"))) {
+      error = QStringLiteral("A capture opened in the editor was not copied at "
+                             "once (%1x%2)")
+                  .arg(early.width())
+                  .arg(early.height());
+      return false;
+    }
+  }
+  QFile::remove(clipboard);
   for (const Mode mode : {Mode::Region, Mode::Smart, Mode::Window,
                           Mode::Fullscreen, Mode::Scroll}) {
     CaptureEditor editor(capture, mode, QuickOutputMode::CopyAndPreview);
@@ -12658,6 +12682,15 @@ int main(int argc, char **argv) {
     return 226;
   kwin.close();
   qputenv("OMASNAP_TEST_KWIN", kwin.fileName().toUtf8());
+  // Likewise the clipboard: a fresh capture copies itself as it opens in the
+  // editor, so the default wl-copy/wl-paste fail as they do in headless CI.
+  // Checks that exercise the clipboard put their own fakes first in PATH.
+  for (const char *name : {"wl-copy", "wl-paste"}) {
+    QFile tool(QDir(quietCommands.path()).filePath(QString::fromLatin1(name)));
+    if (!tool.open(QIODevice::WriteOnly) || tool.write("#!/bin/sh\nexit 1\n") < 0 ||
+        !tool.setPermissions(QFileDevice::ReadOwner | QFileDevice::ExeOwner))
+      return 226;
+  }
 
   // Live output capture against a real compositor (the smoke's own Wayland
   // connection; Qt's platform does not matter): open a session on the named
