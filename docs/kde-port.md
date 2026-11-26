@@ -95,6 +95,8 @@ Known on this machine, unrelated to the port: `runChromeFontCheck` fails
 because Qt 6.12 reports fontconfig's `monospace` (Noto Sans Mono) as not
 fixed-pitch, and the save test's "≤1.5× Qt's PNG size" bound is exceeded
 (59.6 KB vs 38.6 KB). With those two bypassed locally, the whole suite passes.
+Upstream's Arch-container CI passes both at our base commit, so they are
+specific to CachyOS's builds, not to Arch; the adapted CI needs no workaround.
 
 Step 4 (done, 2026-11-25):
 - Pins stay ordinary windows; every `hyprctl` query/dispatch became a

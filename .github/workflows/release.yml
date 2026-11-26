@@ -30,22 +30,33 @@ jobs:
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install the package's dependencies
+        # Read from the in-repo PKGBUILD; kwin is runtime-only and not needed to build.
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/omasnap/PKGBUILD" -o "$RUNNER_TEMP/PKGBUILD"
-          source "$RUNNER_TEMP/PKGBUILD"
-          deps=("${depends[@]}" "${makedepends[@]}")
-          pacman -S --noconfirm --needed base-devel cmake "${deps[@]%%[<>=]*}"
+          startdir="$PWD/packaging/arch"
+          source packaging/arch/PKGBUILD
+          deps=()
+          for dep in "${depends[@]}" "${makedepends[@]}"; do
+            dep="${dep%%[<>=]*}"
+            [[ "$dep" == kwin ]] || deps+=("$dep")
+          done
+          pacman -S --noconfirm --needed base-devel "${deps[@]}"
 
       - name: Build
-        run: bin/build
+        # Configured for /usr: the desktop file's Exec is fixed at configure time,
+        # and KWin only allows ScreenShot2 for the binary that Exec names.
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build -j"$(nproc)"
 
       - name: Stage installation
-        run: cmake --install build --prefix "$PWD/stage/usr"
+        run: DESTDIR="$PWD/stage" cmake --install build
 
       - name: Package Linux artifact
+        # The staged desktop file's Exec names /usr/bin/cachysnap, so the archive
+        # must be unpacked at / for KWin to allow captures.
         run: |
-          version="$(QT_QPA_PLATFORM=offscreen ./build/omasnap --version | cut -d' ' -f2)"
-          archive="omasnap-${version}-archlinux-x86_64.tar.gz"
+          version="$(QT_QPA_PLATFORM=offscreen ./build/cachysnap --version | cut -d' ' -f2)"
+          archive="cachysnap-${version}-archlinux-x86_64.tar.gz"
           echo "CAPTURE_ARCHIVE=${archive}" >> "$GITHUB_ENV"
           tar -C stage -czf "$archive" .
 
