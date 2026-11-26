@@ -29,7 +29,7 @@ Hyprland, and KWin does **not** expose `ext_image_copy_capture_manager_v1`
 | Window rects (smart/window mode) | `hyprctl -j clients`, `src/capture.cpp` (~L1407) | KWin script loaded via `org.kde.KWin /Scripting loadScript(path, name)` that walks `workspace.windowList()` (skip minimized/other-desktop/special windows, keep stacking order) and returns geometry via `callDBus` to a service omasnap exposes; unload afterwards |
 | Pins / preview placement | `hyprctl dispatch`/`eval` rules, `src/pin.cpp`, `src/pin-layout.*`, `src/main.cpp` (~L515–549) | Normal windows driven by one-shot KWin scripts (`src/kwin-script.cpp`); see Status for why not layer-shell |
 | Save-as dialog | `hyprctl` float rule, `src/editor-save-as.cpp` | Delete; KWin doesn't tile |
-| Natural scroll (scroll capture) | `hyprctl getoption`, `src/scroll-inject.cpp` | KWin input config (`kcminputrc`) / D-Bus `org.kde.KWin /org/kde/KWin/InputDevice`. Note: `wlr-virtual-pointer` is unsupported on KWin; only the uinput backend can work. Lowest priority. |
+| Natural scroll (scroll capture) | `hyprctl getoption`, `src/scroll-inject.cpp` | D-Bus `org.kde.KWin /org/kde/KWin/InputDevice/<sys>` `naturalScroll` of our own uinput device; pointer parked by uinput motion checked against `workspace.cursorPos` |
 | Theme | Omarchy theme files, `src/chrome-theme.cpp` | KDE color scheme from `~/.config/kdeglobals` (fall back to defaults) |
 | Notifications | `omarchy-notification-send` | `notify-send` / org.freedesktop.Notifications with actions |
 
@@ -125,5 +125,23 @@ Step 4 (done, 2026-11-25):
 
 Still Hyprland-shaped / untested: the full region→preview→pin hover fan and
 drag on real hardware, multi-monitor pins, pin keyboard focus on hover
-(KWin is click-to-focus by default). Next: step 5 (scroll capture,
-uinput only) and step 6 (PKGBUILD, KDE global shortcut).
+(KWin is click-to-focus by default).
+
+Step 5 (done, 2026-11-25): auto-scroll injection is uinput-only
+(`src/scroll-inject.cpp`); the wlr virtual pointer, its vendored protocol,
+and the wayland-scanner/wayland-client build dependencies are gone.
+- Natural scroll: read from KWin's `org.kde.KWin.InputDevice.naturalScroll`
+  for our own "Cachysnap Auto Scroll" device (found by name under
+  `/org/kde/KWin/InputDevice`), so it is exact per device. Read only, never
+  written: setting it would persist an entry in `kcminputrc`. Unknown →
+  auto-scroll refuses and the panel falls back to manual scrolling.
+- Parking: relative uinput motion in damped steps, corrected against
+  KWin's `workspace.cursorPos` until within 2 px (pointer acceleration
+  makes a single jump unreliable). Verified live: 1 px error.
+- Needs write access to `/dev/uinput` (CachyOS grants the seat user an
+  ACL; a packaged install may need the `uinput` group/udev rule).
+- Not yet exercised end to end: a real auto-scroll capture of a long page.
+  Manual scroll capture runs on ScreenShot2 grabs (~14 ms per 3440×1440
+  frame).
+
+Next: step 6 (PKGBUILD, KDE global shortcut).

@@ -1,9 +1,10 @@
 /** @fileoverview The auto-scroll injection worker: drives the application
  *  under the capture region with real wheel input, one tick per acknowledged
- *  capture cycle. Backend cascade (validated on Hyprland): a uinput kernel
- *  mouse when the compositor's natural-scroll policy is known (its wheel
- *  events are pre-compensated for it), else the wlr virtual-pointer protocol
- *  bound to the target output. */
+ *  capture cycle, through a uinput kernel mouse (KWin offers no virtual
+ *  pointer protocol). The pointer is walked onto the park point with
+ *  relative motion checked against KWin's cursor position, and wheel events
+ *  are pre-compensated for the natural-scroll setting KWin reports for that
+ *  very device. */
 #pragma once
 
 #include "auto-capture.hpp"

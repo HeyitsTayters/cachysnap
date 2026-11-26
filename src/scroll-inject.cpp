@@ -1,12 +1,15 @@
 /** @fileoverview Auto-scroll injection worker (see scroll-inject.hpp). */
 #include "scroll-inject.hpp"
 
-#include "wlr-virtual-pointer-unstable-v1-client-protocol.h"
+#include "kwin-script.hpp"
 
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusVariant>
 #include <QDebug>
-#include <QProcess>
-
-#include <wayland-client.h>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QStringList>
 
 #include <linux/input-event-codes.h>
 #include <linux/uinput.h>
@@ -17,28 +20,26 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <optional>
-#include <string>
 #include <thread>
-#include <vector>
 
 namespace {
 using stitch::Axis;
 using stitch::CaptureHandshake;
 
-/// Time between injecting a wheel group and announcing its rendered frame:
-/// at 150 ms a 60 Hz client gets ~9 frames to paint while the handshake still
-/// prevents the next wheel event racing the screenshot.
 // The overlay waits for the page to settle itself (see scroll-capture.cpp);
 // this only keeps the tick and the ready announcement from racing.
 constexpr int kScrollSettleMs = 30;
 constexpr int kInputRegionSettleMs = 50;
 constexpr int kUinputDeviceSettleMs = 150;
 constexpr int kPointerNudgeSettleMs = 20;
-/// One logical wheel notch for the wlr virtual pointer.
-constexpr double kNotchValue = 10.0;
+constexpr int kParkStepSettleMs = 15;
+constexpr int kParkAttempts = 30;
+constexpr int kParkTolerance = 2;
+constexpr const char *kDeviceName = "Cachysnap Auto Scroll";
 
 void sleepMs(int ms) {
   std::this_thread::sleep_for(std::chrono::milliseconds(ms));
@@ -56,45 +57,14 @@ bool sleepUnlessStopped(int ms, const std::atomic<bool> &stop) {
   return !stop.load(std::memory_order_acquire);
 }
 
-/// The compositor applies the user's natural-scroll policy to a real kernel
-/// mouse, so uinput injection must pre-compensate, and is only safe when the
-/// policy is actually known.
-std::optional<bool> hyprlandNaturalScroll() {
-  if (qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE").isEmpty())
-    return std::nullopt;
-  QProcess process;
-  process.start(QStringLiteral("hyprctl"),
-                {QStringLiteral("getoption"), QStringLiteral("input:natural_scroll"),
-                 QStringLiteral("-j")});
-  if (!process.waitForFinished(2000)) {
-    process.kill();
-    process.waitForFinished(500);
-    return std::nullopt;
-  }
-  if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
-    return std::nullopt;
-  const QByteArray out = process.readAllStandardOutput();
-  const int key = out.indexOf("\"bool\"");
-  if (key < 0)
-    return std::nullopt;
-  const int colon = out.indexOf(':', key);
-  if (colon < 0)
-    return std::nullopt;
-  const QByteArray tail = out.mid(colon + 1).trimmed();
-  if (tail.startsWith("true"))
-    return true;
-  if (tail.startsWith("false"))
-    return false;
-  return std::nullopt;
-}
-
 // --- uinput kernel mouse ------------------------------------------------------
 class UinputMouse {
 public:
   bool open(QString &error) {
     fd_ = ::open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd_ < 0) {
-      error = QStringLiteral("could not open /dev/uinput");
+      error = QStringLiteral("could not open /dev/uinput: %1")
+                  .arg(QString::fromLocal8Bit(std::strerror(errno)));
       return false;
     }
     ioctl(fd_, UI_SET_EVBIT, EV_REL);
@@ -109,7 +79,7 @@ public:
     setup.id.bustype = BUS_USB;
     setup.id.vendor = 0x1d6b;
     setup.id.product = 0x0001;
-    std::strncpy(setup.name, "Cachysnap Auto Scroll", sizeof(setup.name) - 1);
+    std::strncpy(setup.name, kDeviceName, sizeof(setup.name) - 1);
     if (ioctl(fd_, UI_DEV_SETUP, &setup) < 0 || ioctl(fd_, UI_DEV_CREATE) < 0) {
       error = QStringLiteral("uinput device setup failed");
       close();
@@ -117,12 +87,17 @@ public:
     }
     return true;
   }
+  bool move(int dx, int dy) {
+    return (dx == 0 || emitEvent(EV_REL, REL_X, dx)) &&
+           (dy == 0 || emitEvent(EV_REL, REL_Y, dy)) &&
+           emitEvent(EV_SYN, SYN_REPORT, 0);
+  }
   bool nudge() {
     // ±1 px so the compositor re-hit-tests the surface under the pointer.
-    if (!emitEvent(EV_REL, REL_X, 1) || !emitEvent(EV_SYN, SYN_REPORT, 0))
+    if (!move(1, 0))
       return false;
     sleepMs(kPointerNudgeSettleMs);
-    return emitEvent(EV_REL, REL_X, -1) && emitEvent(EV_SYN, SYN_REPORT, 0);
+    return move(-1, 0);
   }
   bool scroll(Axis axis, int notches, bool naturalScroll) {
     // REL_WHEEL follows the physical wheel: negative = down; HWHEEL positive
@@ -153,175 +128,113 @@ private:
   int fd_ = -1;
 };
 
-// --- wlr virtual pointer ------------------------------------------------------
-struct WlrPointer {
-  wl_display *display = nullptr;
-  wl_registry *registry = nullptr;
-  wl_seat *seat = nullptr;
-  zwlr_virtual_pointer_manager_v1 *manager = nullptr;
-  zwlr_virtual_pointer_v1 *pointer = nullptr;
-  struct Output {
-    wl_output *handle = nullptr;
-    std::string name;
-    int width = 0;
-    int height = 0;
-  };
-  std::vector<std::unique_ptr<Output>> outputs;
-  Output *target = nullptr;
-  std::chrono::steady_clock::time_point start =
-      std::chrono::steady_clock::now();
+// --- KWin ---------------------------------------------------------------------
+QVariant inputDeviceProperty(const QString &sysName, const QString &property) {
+  QDBusMessage call = QDBusMessage::createMethodCall(
+      QStringLiteral("org.kde.KWin"),
+      QStringLiteral("/org/kde/KWin/InputDevice/%1").arg(sysName),
+      QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
+  call << QStringLiteral("org.kde.KWin.InputDevice") << property;
+  const QDBusMessage reply =
+      QDBusConnection::sessionBus().call(call, QDBus::Block, 1000);
+  if (reply.type() != QDBusMessage::ReplyMessage || reply.arguments().isEmpty())
+    return {};
+  return reply.arguments().constFirst().value<QDBusVariant>().variant();
+}
 
-  std::uint32_t timeMs() const {
-    return static_cast<std::uint32_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start)
-            .count());
-  }
-  void park(int x, int y) {
-    if (!pointer || !target)
-      return;
-    const int width = std::max(1, target->width);
-    const int height = std::max(1, target->height);
-    zwlr_virtual_pointer_v1_motion_absolute(
-        pointer, timeMs(),
-        static_cast<std::uint32_t>(std::clamp(x, 0, width)),
-        static_cast<std::uint32_t>(std::clamp(y, 0, height)),
-        static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
-    zwlr_virtual_pointer_v1_frame(pointer);
-    wl_display_flush(display);
-    sleepMs(kPointerNudgeSettleMs);
-    zwlr_virtual_pointer_v1_motion(pointer, timeMs(), wl_fixed_from_int(1), 0);
-    zwlr_virtual_pointer_v1_frame(pointer);
-    wl_display_flush(display);
-    sleepMs(kPointerNudgeSettleMs);
-    zwlr_virtual_pointer_v1_motion(pointer, timeMs(), wl_fixed_from_int(-1), 0);
-    zwlr_virtual_pointer_v1_frame(pointer);
-    wl_display_flush(display);
-  }
-  void scroll(Axis axis, int notches) {
-    if (!pointer)
-      return;
-    // One aggregate discrete event, axis_source AFTER axis_discrete
-    // (Hyprland ties the source to the most recent axis), one frame.
-    const std::uint32_t wlAxis = axis == Axis::Vertical ? 0 : 1;
-    zwlr_virtual_pointer_v1_axis_discrete(
-        pointer, timeMs(), wlAxis, wl_fixed_from_double(kNotchValue * notches),
-        notches);
-    zwlr_virtual_pointer_v1_axis_source(pointer, 0 /* wheel */);
-    zwlr_virtual_pointer_v1_frame(pointer);
-    wl_display_flush(display);
-  }
-  ~WlrPointer() {
-    if (pointer)
-      zwlr_virtual_pointer_v1_destroy(pointer);
-    for (const auto &output : outputs)
-      if (output->handle)
-        wl_output_release(output->handle);
-    if (manager)
-      zwlr_virtual_pointer_manager_v1_destroy(manager);
-    if (seat)
-      wl_seat_destroy(seat);
-    if (registry)
-      wl_registry_destroy(registry);
-    if (display) {
-      wl_display_flush(display);
-      wl_display_disconnect(display);
+/// KWin applies natural scrolling per device, so the policy that matters is
+/// the one on our own uinput mouse. It appears asynchronously after
+/// UI_DEV_CREATE, so poll for it briefly. Nullopt when it never shows up.
+std::optional<bool> kwinNaturalScroll(const std::atomic<bool> &stop) {
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    QDBusMessage call = QDBusMessage::createMethodCall(
+        QStringLiteral("org.kde.KWin"), QStringLiteral("/org/kde/KWin/InputDevice"),
+        QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"));
+    call << QStringLiteral("org.kde.KWin.InputDeviceManager")
+         << QStringLiteral("devicesSysNames");
+    const QDBusMessage reply =
+        QDBusConnection::sessionBus().call(call, QDBus::Block, 1000);
+    if (reply.type() == QDBusMessage::ReplyMessage && !reply.arguments().isEmpty()) {
+      const QStringList devices =
+          reply.arguments().constFirst().value<QDBusVariant>().variant().toStringList();
+      // Newest devices are listed last.
+      for (auto device = devices.crbegin(); device != devices.crend(); ++device) {
+        if (inputDeviceProperty(*device, QStringLiteral("name")).toString() ==
+            QLatin1String(kDeviceName)) {
+          const QVariant natural =
+              inputDeviceProperty(*device, QStringLiteral("naturalScroll"));
+          if (natural.isValid())
+            return natural.toBool();
+        }
+      }
     }
+    if (!sleepUnlessStopped(50, stop))
+      return std::nullopt;
   }
+  return std::nullopt;
+}
+
+/// Where the cursor is and where it should go, both global logical: the park
+/// point arrives in physical pixels of `outputName`.
+struct ParkProbe {
+  QPointF cursor;
+  QPointF target;
 };
 
-void injectOutputName(void *data, wl_output *, const char *name) {
-  static_cast<WlrPointer::Output *>(data)->name = name ? name : "";
+std::optional<ParkProbe> probePark(const QString &outputName, int parkX,
+                                   int parkY) {
+  QString name = outputName;
+  name.remove(QLatin1Char('"')).remove(QLatin1Char('\\'));
+  const auto reply = runKWinScript(
+      QStringLiteral("park"),
+      QStringLiteral(
+          "const s = workspace.screens.find(o => o.name === \"%1\");\n"
+          "if (s) {\n"
+          "  const r = s.devicePixelRatio || 1;\n"
+          "  reply(JSON.stringify({cx: workspace.cursorPos.x, cy: workspace.cursorPos.y,\n"
+          "    tx: s.geometry.x + %2 / r, ty: s.geometry.y + %3 / r}));\n"
+          "}")
+          .arg(name)
+          .arg(parkX)
+          .arg(parkY));
+  if (!reply)
+    return std::nullopt;
+  const QJsonObject object = QJsonDocument::fromJson(*reply).object();
+  if (!object.contains(QStringLiteral("tx")))
+    return std::nullopt;
+  return ParkProbe{{object.value(QStringLiteral("cx")).toDouble(),
+                    object.value(QStringLiteral("cy")).toDouble()},
+                   {object.value(QStringLiteral("tx")).toDouble(),
+                    object.value(QStringLiteral("ty")).toDouble()}};
 }
-void injectOutputMode(void *data, wl_output *, std::uint32_t flags, int32_t w,
-                      int32_t h, int32_t) {
-  if (flags & WL_OUTPUT_MODE_CURRENT) {
-    auto *output = static_cast<WlrPointer::Output *>(data);
-    output->width = w;
-    output->height = h;
-  }
-}
-void injectOutputGeometry(void *, wl_output *, int32_t, int32_t, int32_t,
-                          int32_t, int32_t, const char *, const char *,
-                          int32_t) {}
-void injectOutputDone(void *, wl_output *) {}
-void injectOutputScale(void *, wl_output *, int32_t) {}
-void injectOutputDescription(void *, wl_output *, const char *) {}
-constexpr wl_output_listener kInjectOutputListener{
-    injectOutputGeometry, injectOutputMode,  injectOutputDone,
-    injectOutputScale,    injectOutputName,  injectOutputDescription};
 
-void injectRegistryGlobal(void *data, wl_registry *registry, std::uint32_t name,
-                          const char *interface, std::uint32_t version) {
-  auto &state = *static_cast<WlrPointer *>(data);
-  if (std::strcmp(interface, wl_seat_interface.name) == 0 && !state.seat) {
-    state.seat = static_cast<wl_seat *>(wl_registry_bind(
-        registry, name, &wl_seat_interface, std::min(version, 8u)));
-  } else if (std::strcmp(interface, wl_output_interface.name) == 0 &&
-             version >= 4) {
-    auto output = std::make_unique<WlrPointer::Output>();
-    output->handle = static_cast<wl_output *>(
-        wl_registry_bind(registry, name, &wl_output_interface, 4));
-    wl_output_add_listener(output->handle, &kInjectOutputListener,
-                           output.get());
-    state.outputs.push_back(std::move(output));
-  } else if (std::strcmp(interface,
-                         zwlr_virtual_pointer_manager_v1_interface.name) == 0) {
-    state.manager =
-        static_cast<zwlr_virtual_pointer_manager_v1 *>(wl_registry_bind(
-            registry, name, &zwlr_virtual_pointer_manager_v1_interface,
-            std::min(version, 2u)));
+/// Walks the cursor onto the park point with relative uinput motion. Pointer
+/// acceleration makes a single jump land wherever it likes, so each step is
+/// a damped share of the remaining distance, corrected from KWin's actual
+/// cursor position until it is within a couple of pixels.
+bool parkPointer(UinputMouse &mouse, const QString &outputName, int parkX,
+                 int parkY, const std::atomic<bool> &stop) {
+  for (int attempt = 0; attempt < kParkAttempts; ++attempt) {
+    if (stop.load(std::memory_order_acquire))
+      return false;
+    const std::optional<ParkProbe> probe = probePark(outputName, parkX, parkY);
+    if (!probe)
+      return false;
+    const QPointF remaining = probe->target - probe->cursor;
+    if (std::abs(remaining.x()) <= kParkTolerance &&
+        std::abs(remaining.y()) <= kParkTolerance)
+      return true;
+    const auto step = [](qreal distance) {
+      const int damped = static_cast<int>(std::lround(distance * 0.6));
+      const int atLeastOne = damped == 0 ? (distance > 0 ? 1 : -1) : damped;
+      return std::abs(distance) <= kParkTolerance ? 0
+                                                  : std::clamp(atLeastOne, -600, 600);
+    };
+    if (!mouse.move(step(remaining.x()), step(remaining.y())))
+      return false;
+    sleepMs(kParkStepSettleMs);
   }
-}
-void injectRegistryRemove(void *, wl_registry *, std::uint32_t) {}
-constexpr wl_registry_listener kInjectRegistryListener{injectRegistryGlobal,
-                                                       injectRegistryRemove};
-
-std::unique_ptr<WlrPointer> connectWlrPointer(const QString &outputName,
-                                              QString &error) {
-  auto state = std::make_unique<WlrPointer>();
-  state->display = wl_display_connect(nullptr);
-  if (!state->display) {
-    error = QStringLiteral("could not connect to Wayland for injection");
-    return nullptr;
-  }
-  state->registry = wl_display_get_registry(state->display);
-  wl_registry_add_listener(state->registry, &kInjectRegistryListener,
-                           state.get());
-  wl_display_roundtrip(state->display); // globals
-  wl_display_roundtrip(state->display); // output names/modes
-  if (!state->manager) {
-    error = QStringLiteral("compositor does not expose the virtual pointer");
-    return nullptr;
-  }
-  const std::string wanted = outputName.toStdString();
-  for (const auto &output : state->outputs) {
-    if (wanted.empty() || output->name == wanted) {
-      state->target = output.get();
-      break;
-    }
-  }
-  if (!state->target) {
-    error = QStringLiteral("output %1 not found for injection").arg(outputName);
-    return nullptr;
-  }
-  // motion_absolute coordinates are physical pixels of the bound output; an
-  // unbound pointer maps across the whole layout and misses on multi-monitor.
-  if (zwlr_virtual_pointer_manager_v1_get_version(state->manager) >= 2) {
-    state->pointer = zwlr_virtual_pointer_manager_v1_create_virtual_pointer_with_output(
-        state->manager, state->seat, state->target->handle);
-  } else {
-    qInfo().noquote() << QStringLiteral(
-        "scroll-inject: virtual pointer v1 only; warps map to the whole layout");
-    state->pointer = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(
-        state->manager, state->seat);
-  }
-  wl_display_roundtrip(state->display);
-  if (!state->pointer) {
-    error = QStringLiteral("could not create the virtual pointer");
-    return nullptr;
-  }
-  return state;
+  return false;
 }
 
 /// One tick per acknowledged cycle, forever until stopped.
@@ -357,59 +270,36 @@ bool spawnScrollInjector(std::shared_ptr<std::atomic<bool>> stop,
   // Called on a setup worker: probing may block, but never owns UI state.
   if (stop->load(std::memory_order_acquire))
     return false;
-  const std::optional<bool> naturalScroll = hyprlandNaturalScroll();
-  if (stop->load(std::memory_order_acquire))
-    return false;
   auto uinput = std::make_shared<UinputMouse>();
-  bool haveUinput = false;
-  if (naturalScroll) {
-    QString uinputError;
-    haveUinput = uinput->open(uinputError);
-    if (!haveUinput)
-      qInfo().noquote()
-          << QStringLiteral("scroll-inject: uinput unavailable (%1); using the "
-                            "virtual pointer")
-                 .arg(uinputError);
-  } else {
-    qInfo().noquote() << QStringLiteral(
-        "scroll-inject: natural-scroll policy unknown; using the virtual "
-        "pointer");
-  }
-  // The wlr pointer parks the cursor for both backends (and scrolls when
-  // uinput is unavailable).
-  QString wlrError;
-  std::shared_ptr<WlrPointer> wlr = connectWlrPointer(outputName, wlrError);
+  if (!uinput->open(error))
+    return false;
+  // Scrolling the wrong way would stitch nothing, so an unknown policy is a
+  // reason to fall back to manual scrolling, not a guess.
+  const std::optional<bool> naturalScroll = kwinNaturalScroll(*stop);
   if (stop->load(std::memory_order_acquire))
     return false;
-  if (!wlr && !haveUinput) {
-    error = wlrError;
+  if (!naturalScroll) {
+    error = QStringLiteral("KWin did not report the scroll device's "
+                           "natural-scroll setting");
     return false;
   }
-  if (!wlr)
-    qInfo().noquote() << QStringLiteral(
-                             "scroll-inject: no virtual pointer (%1); cannot "
-                             "park · scrolling wherever the cursor is")
-                             .arg(wlrError);
   qInfo().noquote() << QStringLiteral(
-                           "scroll-inject: backend=%1 natural=%2 park=%3,%4 on %5")
-                           .arg(haveUinput ? QStringLiteral("uinput")
-                                           : QStringLiteral("wlr-pointer"))
-                           .arg(naturalScroll ? (*naturalScroll ? "true" : "false")
-                                              : "unknown")
+                           "scroll-inject: backend=uinput natural=%1 park=%2,%3 on %4")
+                           .arg(*naturalScroll ? "true" : "false")
                            .arg(parkX)
                            .arg(parkY)
                            .arg(outputName);
 
-  std::thread([stop, handshake, uinput, haveUinput, wlr, parkX, parkY, axis,
-               natural = naturalScroll.value_or(false)] {
+  std::thread([stop, handshake, uinput, parkX, parkY, axis, outputName,
+               natural = *naturalScroll] {
     // Let the overlay's input-region commit land, then settle the device and
     // park inside the selection so wheel events hit the page.
-    if (!sleepUnlessStopped(kInputRegionSettleMs, *stop) ||
-        (haveUinput && !sleepUnlessStopped(kUinputDeviceSettleMs, *stop)))
+    if (!sleepUnlessStopped(kInputRegionSettleMs + kUinputDeviceSettleMs, *stop))
       return;
-    if (wlr)
-      wlr->park(parkX, parkY);
-    if (haveUinput && !uinput->nudge()) {
+    if (!parkPointer(*uinput, outputName, parkX, parkY, *stop))
+      qWarning().noquote() << QStringLiteral(
+          "scroll-inject: could not park the pointer; scrolling where it is");
+    if (!uinput->nudge()) {
       qWarning().noquote()
           << QStringLiteral("scroll-inject: pointer nudge failed");
       stop->store(true, std::memory_order_release);
@@ -419,13 +309,7 @@ bool spawnScrollInjector(std::shared_ptr<std::atomic<bool>> stop,
       qInfo().noquote() << QStringLiteral("scroll-inject: tick %1 notch%2")
                                .arg(notches)
                                .arg(notches == 1 ? QString() : QStringLiteral("es"));
-      if (haveUinput)
-        return uinput->scroll(axis, notches, natural);
-      if (wlr) {
-        wlr->scroll(axis, notches);
-        return true;
-      }
-      return false;
+      return uinput->scroll(axis, notches, natural);
     };
     runCaptureScrollLoop(stop, handshake, inject);
     // Worker death is always observable through the one flag.

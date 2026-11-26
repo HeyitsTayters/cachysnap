@@ -31,30 +31,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_package(PkgConfig REQUIRED)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Concurrent Core DBus Gui Test Widgets)
 find_package(LayerShellQt REQUIRED)
-pkg_check_modules(WaylandClient REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(Libdeflate REQUIRED IMPORTED_TARGET libdeflate)
-find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
-
-# Output capture goes through KWin's ScreenShot2 D-Bus interface
-# (src/kwin-screenshot.cpp), so only the vendored scroll-injection protocol
-# is generated.
-set(PROTOCOL_XMLS
-  ${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-virtual-pointer-unstable-v1.xml
-)
-set(PROTOCOL_SOURCES)
-foreach(PROTOCOL_XML IN LISTS PROTOCOL_XMLS)
-  get_filename_component(PROTOCOL_NAME "${PROTOCOL_XML}" NAME_WE)
-  set(PROTOCOL_HEADER "${CMAKE_CURRENT_BINARY_DIR}/${PROTOCOL_NAME}-client-protocol.h")
-  set(PROTOCOL_CODE "${CMAKE_CURRENT_BINARY_DIR}/${PROTOCOL_NAME}-protocol.c")
-  add_custom_command(
-    OUTPUT "${PROTOCOL_HEADER}" "${PROTOCOL_CODE}"
-    COMMAND "${WAYLAND_SCANNER}" client-header "${PROTOCOL_XML}" "${PROTOCOL_HEADER}"
-    COMMAND "${WAYLAND_SCANNER}" private-code "${PROTOCOL_XML}" "${PROTOCOL_CODE}"
-    DEPENDS "${PROTOCOL_XML}"
-    VERBATIM
-  )
-  list(APPEND PROTOCOL_SOURCES "${PROTOCOL_HEADER}" "${PROTOCOL_CODE}")
-endforeach()
 
 # Everything but the entry points, shared by the app, the tests and
 # stitch-replay, so each source compiles once and a new file in src/ needs no
@@ -63,7 +40,7 @@ file(GLOB omasnap_sources CONFIGURE_DEPENDS src/*.cpp src/*.hpp)
 list(REMOVE_ITEM omasnap_sources
   ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/stitch-replay.cpp)
-add_library(omasnap_core STATIC ${omasnap_sources} ${PROTOCOL_SOURCES})
+add_library(omasnap_core STATIC ${omasnap_sources})
 qt_add_resources(omasnap_core "capture-fonts"
   PREFIX "/fonts"
   BASE "${CMAKE_CURRENT_SOURCE_DIR}/assets"
@@ -73,7 +50,6 @@ qt_add_resources(omasnap_core "capture-fonts"
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/InterDisplay-SemiBold.ttf"
 )
 
-# CXX-only: omasnap_core also compiles Wayland protocol .c files.
 target_precompile_headers(omasnap_core PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:<QtWidgets/QWidget$<ANGLE-R>>"
   "$<$<COMPILE_LANGUAGE:CXX>:<QtWidgets/QApplication$<ANGLE-R>>"
@@ -114,7 +90,6 @@ target_link_libraries(omasnap_core PUBLIC
   Qt6::Gui
   Qt6::Widgets
   LayerShellQt::Interface
-  PkgConfig::WaylandClient
   PkgConfig::Libdeflate
 )
 
